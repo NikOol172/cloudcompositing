@@ -56,6 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libgl1-mesa-glx \
     libglib2.0-0 \
+    openssh-server \
     && rm -rf /var/lib/apt/lists/*
 
 # Installation des dépendances Python requises pour les moteurs IA locaux
@@ -76,8 +77,8 @@ COPY start_comfyui.sh /app/start_comfyui.sh
 
 RUN chmod +x /app/docker-entrypoint.sh /app/runpod-pipeline /app/start_comfyui.sh
 
-# Exposition du port Web Studio par défaut (3000)
-EXPOSE 3000
+# Exposition du port Web Studio (3000) et SSH (22)
+EXPOSE 3000 22
 
 # Script de démarrage
 ENTRYPOINT ["/app/docker-entrypoint.sh"]

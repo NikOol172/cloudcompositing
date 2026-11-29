@@ -10,6 +10,36 @@ echo "🌐 HTTP Listening Port : ${PORT}"
 echo "📁 Working Directory   : $(pwd)"
 echo "========================================================"
 
+# Start SSH daemon early for RunPod direct SSH / Remote-SSH debugging
+if command -v sshd >/dev/null 2>&1; then
+    mkdir -p /root/.ssh /var/run/sshd
+    chmod 700 /root/.ssh
+    if [ -n "${PUBLIC_KEY:-}" ]; then
+        printf '%s\n' "$PUBLIC_KEY" >> /root/.ssh/authorized_keys
+        awk '!seen[$0]++' /root/.ssh/authorized_keys > /root/.ssh/authorized_keys.tmp \
+            && mv /root/.ssh/authorized_keys.tmp /root/.ssh/authorized_keys
+        chmod 600 /root/.ssh/authorized_keys
+    fi
+    ssh-keygen -A >/dev/null 2>&1 || true
+
+    # Expose container environment variables to SSH login shells
+    {
+        while IFS='=' read -r -d '' name value; do
+            case "$name" in
+                RUNPOD_*|PORT|CUDA_*|NVIDIA_*|HF_*|HUGGING_FACE_*|COMFYUI_*)
+                    printf 'export %s=%q\n' "$name" "$value"
+                    ;;
+            esac
+        done < <(env -0)
+    } > /etc/profile.d/runpod_env.sh 2>/dev/null || true
+
+    if service ssh start >/dev/null 2>&1 || /usr/sbin/sshd; then
+        echo "🔐 SSH server started on port 22"
+    else
+        echo "⚠️ Failed to start SSH server (continuing without SSH)"
+    fi
+fi
+
 # RunPod persistent volume support (/workspace)
 # If /workspace exists, symlink web assets so files and datasets persist across restarts.
 if [ -d "/workspace" ]; then
@@ -53,5 +83,16 @@ popd > /dev/null
 # Wait a few seconds for ComfyUI to initialize
 sleep 3
 
-# Execute Rust server in headless mode
-exec /app/runpod-pipeline serve --port "$PORT"
+# Start Rust server in the background (not PID 1) so it can be restarted over SSH without killing the pod
+/app/runpod-pipeline serve --port "$PORT" &
+APP_PID=$!
+
+trap 'kill "$APP_PID" 2>/dev/null || true; exit 0' TERM INT
+
+wait "$APP_PID" || true
+echo "⚠️ runpod-pipeline exited. Keeping container alive for SSH debugging..."
+trap 'exit 0' TERM INT
+while true; do
+    sleep 3600 &
+    wait $!
+done

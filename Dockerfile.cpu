@@ -56,6 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     ca-certificates \
+    openssh-server \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/python3 /usr/bin/python \
     && ln -sf /usr/bin/pip3 /usr/bin/pip
@@ -77,6 +78,6 @@ COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
 RUN chmod +x /app/docker-entrypoint.sh /app/runpod-pipeline
 
-EXPOSE 3000
+EXPOSE 3000 22
 
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
