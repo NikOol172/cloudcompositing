@@ -167,20 +167,6 @@ impl Stage for FaceSwapStage {
                 "--face-index", &self.face_index.to_string(),
             ]);
 
-            if let Ok(home) = std::env::var("HOME") {
-                let full_paths = format!(
-                    "{}/.local/lib/python3.10/site-packages:/usr/local/lib/python3.10/dist-packages:/usr/lib/python3/dist-packages:/usr/lib/python3.10",
-                    home
-                );
-                let current_pypath = std::env::var("PYTHONPATH").unwrap_or_default();
-                let new_pypath = if current_pypath.is_empty() {
-                    full_paths
-                } else {
-                    format!("{}:{}", current_pypath, full_paths)
-                };
-                cmd.env("PYTHONPATH", new_pypath);
-            }
-
             cmd.stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
 

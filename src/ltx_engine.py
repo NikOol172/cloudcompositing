@@ -83,16 +83,13 @@ try:
         _dist.device_mesh = _dm
         sys.modules["torch.distributed.device_mesh"] = _dm
 
-    if not hasattr(torch.nn, "attention"):
-        _att = types.ModuleType("torch.nn.attention")
-        _flex = types.ModuleType("torch.nn.attention.flex_attention")
-        _flex.BlockMask = type("BlockMask", (), {})
-        _flex.create_block_mask = lambda *a, **k: None
-        _att.flex_attention = _flex
-        torch.nn.attention = _att
-        sys.modules["torch.nn.attention"] = _att
-        sys.modules["torch.nn.attention.flex_attention"] = _flex
-    elif not hasattr(torch.nn.attention, "flex_attention"):
+    try:
+        import torch.nn.attention.flex_attention  # noqa: F401
+    except ImportError:
+        if not hasattr(torch.nn, "attention"):
+            _att = types.ModuleType("torch.nn.attention")
+            torch.nn.attention = _att
+            sys.modules["torch.nn.attention"] = _att
         _flex = types.ModuleType("torch.nn.attention.flex_attention")
         _flex.BlockMask = type("BlockMask", (), {})
         _flex.create_block_mask = lambda *a, **k: None
@@ -139,27 +136,13 @@ def parse_dimensions(res_str, source_image_path=None):
         except Exception:
             pass
 
-    target_area = 768 * 512
+    if "landscape" in res_str or "16:9" in res_str:
+        return (800, 448) if "480" in res_str else (1024, 576)
+
+    # Default to 9:16 vertical format (multiples of 32 for LTX-Video DiT / VAE)
     if "480" in res_str:
-        target_area = 704 * 480
-
-    # Auto-detect aspect ratio from input image if available
-    if source_image_path and os.path.exists(source_image_path):
-        try:
-            with Image.open(source_image_path) as img:
-                img_w, img_h = img.size
-                aspect = img_w / img_h
-                w = int(round(math.sqrt(target_area * aspect)))
-                h = int(round(target_area / w))
-                w = max(256, (w // 32) * 32)
-                h = max(256, (h // 32) * 32)
-                return w, h
-        except Exception as e:
-            print(f"[WARN] Failed to read source image aspect ratio: {e}", flush=True)
-
-    if "portrait" in res_str:
-        return 512, 768
-    return 768, 512
+        return 448, 800
+    return 576, 1024
 
 def save_video_safely(frames, output_path, fps=24):
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
@@ -308,9 +291,157 @@ def main():
             print(f"[INFO] Using local weights found: {model_path}", flush=True)
             break
 
-    print(f"[STATUS] Loading LTX-Video pipeline from '{model_path}'...", flush=True)
-
     is_i2v = args.image is not None and os.path.exists(args.image)
+
+    # Prefer local ComfyUI LTX-Video backend when configured via model_index.json or when Diffusers weights are absent
+    use_comfyui_backend = False
+    comfy_server = os.environ.get("COMFYUI_SERVER", "127.0.0.1:8188")
+    if os.path.isdir(model_path) and os.path.exists(os.path.join(model_path, "model_index.json")):
+        try:
+            import json as _json
+            with open(os.path.join(model_path, "model_index.json"), "r", encoding="utf-8") as _f:
+                _meta = _json.load(_f)
+            if _meta.get("_backend") == "comfyui":
+                use_comfyui_backend = True
+        except Exception:
+            pass
+
+    if use_comfyui_backend:
+        import json as _json
+        import random as _random
+        import urllib.request as _urlreq
+        import urllib.parse as _urlparse
+        import uuid as _uuid
+
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import comfyui_engine as _ce
+
+        seed = args.seed if args.seed >= 0 else _random.randint(1, 999_999_999)
+        print(f"[STATUS] Running LTX-Video {'Image-to-Video' if is_i2v else 'Text-to-Video'} via ComfyUI ({comfy_server})...", flush=True)
+
+        if is_i2v:
+            wf_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_workflows", "ltx_i2v.json")
+            with open(wf_path, "r", encoding="utf-8") as _f:
+                workflow = _json.load(_f)
+
+            uploaded_name = _ce.prepare_and_upload_media(args.image, comfy_server, label="source image")
+            for _nid, _node in workflow.items():
+                ct = _node.get("class_type")
+                inp = _node.get("inputs", {})
+                if ct == "LoadImage":
+                    inp["image"] = uploaded_name
+                elif ct == "LTXVImgToVideo":
+                    inp["width"] = width
+                    inp["height"] = height
+                    inp["length"] = num_frames
+                elif ct == "LTXVConditioning":
+                    inp["frame_rate"] = float(fps)
+                elif ct == "LTXVScheduler":
+                    inp["steps"] = args.steps
+                elif ct == "SamplerCustom":
+                    inp["noise_seed"] = seed
+                    inp["cfg"] = args.guidance_scale
+                elif ct == "VHS_VideoCombine":
+                    inp["frame_rate"] = fps
+                elif ct == "CLIPTextEncode":
+                    title = _node.get("_meta", {}).get("title", "").lower()
+                    if "negative" in title:
+                        inp["text"] = args.negative_prompt
+                    else:
+                        inp["text"] = args.prompt
+        else:
+            workflow = {
+                "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "ltx-video-2b-v0.9.1.safetensors"}},
+                "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors", "type": "ltxv"}},
+                "3": {"class_type": "CLIPTextEncode", "inputs": {"text": args.prompt, "clip": ["2", 0]}},
+                "4": {"class_type": "CLIPTextEncode", "inputs": {"text": args.negative_prompt, "clip": ["2", 0]}},
+                "5": {"class_type": "LTXVConditioning", "inputs": {"positive": ["3", 0], "negative": ["4", 0], "frame_rate": float(fps)}},
+                "6": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": width, "height": height, "length": num_frames, "batch_size": 1}},
+                "7": {"class_type": "LTXVScheduler", "inputs": {"steps": args.steps, "max_shift": 2.05, "base_shift": 0.95, "stretch": True, "terminal": 0.1, "latent": ["6", 0]}},
+                "8": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+                "9": {"class_type": "SamplerCustom", "inputs": {"add_noise": True, "noise_seed": seed, "cfg": args.guidance_scale, "model": ["1", 0], "positive": ["5", 0], "negative": ["5", 1], "sampler": ["8", 0], "sigmas": ["7", 0], "latent_image": ["6", 0]}},
+                "10": {"class_type": "VAEDecode", "inputs": {"samples": ["9", 0], "vae": ["1", 2]}},
+                "11": {"class_type": "VHS_VideoCombine", "inputs": {"frame_rate": fps, "loop_count": 0, "filename_prefix": "LTX_T2V", "format": "video/h264-mp4", "pix_fmt": "yuv420p", "crf": 19, "save_metadata": True, "trim_to_audio": False, "pingpong": False, "save_output": True, "images": ["10", 0]}},
+            }
+
+        client_id = str(_uuid.uuid4())
+        ws = None
+        if _ce.websocket is not None:
+            try:
+                ws = _ce.websocket.WebSocket()
+                ws.connect(f"ws://{comfy_server}/ws?clientId={client_id}")
+            except Exception as _e:
+                print(f"[WARN] WebSocket connect failed, using polling: {_e}", flush=True)
+                ws = None
+
+        gen_start = time.time()
+        print(f"[STATUS] Starting video generation ({args.steps} steps, {width}x{height}, {num_frames} frames, seed={seed})...", flush=True)
+        resp = _ce.queue_prompt(workflow, client_id, comfy_server)
+        prompt_id = resp["prompt_id"]
+        print(f"[INFO] ComfyUI Prompt queued: {prompt_id}", flush=True)
+
+        failed = False
+        if ws:
+            try:
+                while True:
+                    out = ws.recv()
+                    if isinstance(out, str):
+                        msg = _json.loads(out)
+                        mtype = msg.get("type")
+                        data = msg.get("data", {})
+                        if mtype == "executing" and data.get("node") is None and data.get("prompt_id") == prompt_id:
+                            break
+                        elif mtype == "execution_success" and data.get("prompt_id") == prompt_id:
+                            break
+                        elif mtype == "execution_error" and data.get("prompt_id") == prompt_id:
+                            print(f"[ERROR] ComfyUI node '{data.get('node_type')}' failed: {data.get('exception_message')}", file=sys.stderr, flush=True)
+                            failed = True
+                            break
+                        elif mtype == "progress":
+                            print(f"[PROGRESS] {data.get('value')}/{data.get('max')}", flush=True)
+            finally:
+                ws.close()
+        else:
+            while True:
+                time.sleep(2)
+                hist = _ce.get_history(prompt_id, comfy_server)
+                if prompt_id in hist:
+                    break
+
+        if failed:
+            sys.exit(1)
+
+        hist = _ce.get_history(prompt_id, comfy_server).get(prompt_id, {})
+        if hist.get("status", {}).get("status_str") == "error":
+            print(f"[ERROR] ComfyUI execution error: {hist.get('status')}", file=sys.stderr, flush=True)
+            sys.exit(1)
+
+        video_bytes = None
+        for mkey in ("gifs", "videos", "images"):
+            for _nid, nout in hist.get("outputs", {}).items():
+                if mkey in nout and nout[mkey]:
+                    m = nout[mkey][0]
+                    video_bytes = _ce.get_image(m["filename"], m.get("subfolder", ""), m.get("type", "output"), comfy_server)
+                    break
+            if video_bytes:
+                break
+
+        if not video_bytes:
+            print(f"[ERROR] No video produced by ComfyUI: {hist.get('outputs')}", file=sys.stderr, flush=True)
+            sys.exit(1)
+
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+        with open(args.output, "wb") as _f:
+            _f.write(video_bytes)
+
+        total_time = time.time() - start_time
+        file_size_mb = os.path.getsize(args.output) / (1024 * 1024)
+        print(f"\n[SUCCESS] LTX Video generated successfully!", flush=True)
+        print(f"[OUTPUT] {args.output} ({file_size_mb:.2f} MB)", flush=True)
+        print(f"[TOTAL_TIME] {total_time:.1f}s", flush=True)
+        return
+
+    print(f"[STATUS] Loading LTX-Video pipeline from '{model_path}'...", flush=True)
 
     try:
         if is_i2v:

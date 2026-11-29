@@ -63,8 +63,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements-local-gpu.txt /app/
 RUN pip install --no-cache-dir -r requirements-local-gpu.txt
 
-# Shim torch.xpu, torch.distributed.device_mesh and torch.nn.attention.flex_attention for diffusers>=0.33+ compatibility on PyTorch builds < 2.5
-RUN python3 -c 'import site; p = site.getsitepackages()[0] + "/patch_compat.pth"; open(p, "w").write("import torch, types, sys\nnot hasattr(torch, \"xpu\") and setattr(torch, \"xpu\", type(\"xpu\", (), {\"is_available\": staticmethod(lambda: False), \"device_count\": staticmethod(lambda: 0), \"empty_cache\": staticmethod(lambda: None), \"__getattr__\": lambda s, n: lambda *a, **k: None})())\nimport torch.distributed as _dist\nnot hasattr(_dist, \"device_mesh\") and setattr(_dist, \"device_mesh\", types.SimpleNamespace(DeviceMesh=type(\"DeviceMesh\", (), {}), init_device_mesh=lambda *a, **k: None))\nif not hasattr(torch.nn, \"attention\"):\n    _att = types.ModuleType(\"torch.nn.attention\"); _flex = types.ModuleType(\"torch.nn.attention.flex_attention\"); _flex.BlockMask = type(\"BlockMask\", (), {}); _flex.create_block_mask = lambda *a, **k: None; _att.flex_attention = _flex; torch.nn.attention = _att; sys.modules[\"torch.nn.attention\"] = _att; sys.modules[\"torch.nn.attention.flex_attention\"] = _flex\nelif not hasattr(torch.nn.attention, \"flex_attention\"):\n    _flex = types.ModuleType(\"torch.nn.attention.flex_attention\"); _flex.BlockMask = type(\"BlockMask\", (), {}); _flex.create_block_mask = lambda *a, **k: None; torch.nn.attention.flex_attention = _flex; sys.modules[\"torch.nn.attention.flex_attention\"] = _flex\n")'
+# Mise à jour de PyTorch vers CUDA 12.8 (requis pour GPU Blackwell sm_120 et comfy-kitchen)
+RUN pip install --no-cache-dir --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 
 # Copie du binaire Rust compilé depuis l'étape précédente
 COPY --from=builder /usr/src/app/target/release/runpod-pipeline /app/runpod-pipeline

@@ -3,12 +3,12 @@
     "inputs": {
       "video": "video.mp4",
       "force_rate": 0,
-      "force_size": "Disabled",
-      "custom_width": 512,
-      "custom_height": 512,
+      "custom_width": 768,
+      "custom_height": 0,
       "frame_load_cap": 0,
       "skip_first_frames": 0,
-      "select_every_nth": 1
+      "select_every_nth": 1,
+      "format": "LTXV"
     },
     "class_type": "VHS_LoadVideo",
     "_meta": {
@@ -17,14 +17,82 @@
   },
   "2": {
     "inputs": {
-      "ckpt_name": "sd_xl_base_1.0.safetensors"
+      "ckpt_name": "ltx-video-2b-v0.9.1.safetensors"
     },
     "class_type": "CheckpointLoaderSimple",
     "_meta": {
-      "title": "Load Checkpoint"
+      "title": "Load LTX-Video Checkpoint"
     }
   },
   "3": {
+    "inputs": {
+      "clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "ltxv"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load T5-XXL Text Encoder (LTXV)"
+    }
+  },
+  "4": {
+    "inputs": {
+      "text": "prompt here",
+      "clip": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Positive)"
+    }
+  },
+  "5": {
+    "inputs": {
+      "text": "low quality, worst quality, deformed, distorted, disfigured, motion smear, motion artifacts, fused fingers, bad anatomy, weird hand, ugly, text, watermark, subtitle, subtitles, caption, captions, typography, letters, words, logo, overlay, banner",
+      "clip": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Negative)"
+    }
+  },
+  "6": {
+    "inputs": {
+      "video_info": [
+        "1",
+        3
+      ]
+    },
+    "class_type": "VHS_VideoInfoLoaded",
+    "_meta": {
+      "title": "Video Info (Loaded)"
+    }
+  },
+  "7": {
+    "inputs": {
+      "positive": [
+        "4",
+        0
+      ],
+      "negative": [
+        "5",
+        0
+      ],
+      "frame_rate": [
+        "6",
+        0
+      ]
+    },
+    "class_type": "LTXVConditioning",
+    "_meta": {
+      "title": "LTXV Conditioning"
+    }
+  },
+  "8": {
     "inputs": {
       "pixels": [
         "1",
@@ -37,69 +105,87 @@
     },
     "class_type": "VAEEncode",
     "_meta": {
-      "title": "VAE Encode"
+      "title": "LTXV 3D VAE Encode"
     }
   },
-  "4": {
+  "9": {
     "inputs": {
-      "text": "prompt here",
-      "clip": [
-        "2",
-        1
+      "steps": 30,
+      "max_shift": 2.05,
+      "base_shift": 0.95,
+      "stretch": true,
+      "terminal": 0.1,
+      "latent": [
+        "8",
+        0
       ]
     },
-    "class_type": "CLIPTextEncode",
+    "class_type": "LTXVScheduler",
     "_meta": {
-      "title": "CLIP Text Encode (Positive)"
+      "title": "LTXV Scheduler"
     }
   },
-  "5": {
+  "10": {
     "inputs": {
-      "text": "bad quality, worst quality",
-      "clip": [
-        "2",
-        1
-      ]
+      "sigmas": [
+        "9",
+        0
+      ],
+      "denoise": 0.65
     },
-    "class_type": "CLIPTextEncode",
+    "class_type": "SplitSigmasDenoise",
     "_meta": {
-      "title": "CLIP Text Encode (Negative)"
+      "title": "Split Sigmas (Denoise Strength)"
     }
   },
-  "6": {
+  "11": {
     "inputs": {
-      "seed": 0,
-      "steps": 20,
-      "cfg": 7.0,
-      "sampler_name": "euler",
-      "scheduler": "normal",
-      "denoise": 0.65,
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "Sampler Select"
+    }
+  },
+  "12": {
+    "inputs": {
+      "add_noise": true,
+      "noise_seed": 0,
+      "cfg": 3.0,
       "model": [
         "2",
         0
       ],
       "positive": [
-        "4",
+        "7",
         0
       ],
       "negative": [
-        "5",
+        "7",
+        1
+      ],
+      "sampler": [
+        "11",
         0
       ],
+      "sigmas": [
+        "10",
+        1
+      ],
       "latent_image": [
-        "3",
+        "8",
         0
       ]
     },
-    "class_type": "KSampler",
+    "class_type": "SamplerCustom",
     "_meta": {
-      "title": "KSampler"
+      "title": "SamplerCustom (LTX-Video)"
     }
   },
-  "7": {
+  "13": {
     "inputs": {
       "samples": [
-        "6",
+        "12",
         0
       ],
       "vae": [
@@ -109,23 +195,31 @@
     },
     "class_type": "VAEDecode",
     "_meta": {
-      "title": "VAE Decode"
+      "title": "LTXV 3D VAE Decode"
     }
   },
-  "8": {
+  "14": {
     "inputs": {
       "frame_rate": [
-        "1",
-        2
+        "6",
+        0
       ],
       "loop_count": 0,
-      "filename_prefix": "Vid2Vid",
+      "filename_prefix": "Vid2Vid_LTX",
       "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
       "pingpong": false,
       "save_output": true,
       "images": [
-        "7",
+        "13",
         0
+      ],
+      "audio": [
+        "1",
+        2
       ]
     },
     "class_type": "VHS_VideoCombine",

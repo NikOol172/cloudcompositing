@@ -6,6 +6,11 @@ Optimized for CUDA / Pod GPUs with FP16, VAE slicing, and CPU offload support.
 
 import os
 import sys
+
+# Strip foreign Python version paths injected via PYTHONPATH (e.g. python3.10 when running Python 3.11)
+_cur_py = f"python{sys.version_info.major}.{sys.version_info.minor}"
+sys.path = [p for p in sys.path if not ("/python3." in p and _cur_py not in p)]
+
 import site
 
 # Ensure unbuffered and line-buffered I/O
@@ -57,16 +62,13 @@ try:
     if not hasattr(_dist, "device_mesh"):
         setattr(_dist, "device_mesh", types.SimpleNamespace(DeviceMesh=type("DeviceMesh", (), {}), init_device_mesh=lambda *a, **k: None))
     
-    if not hasattr(torch.nn, "attention"):
-        _att = types.ModuleType("torch.nn.attention")
-        _flex = types.ModuleType("torch.nn.attention.flex_attention")
-        _flex.BlockMask = type("BlockMask", (), {})
-        _flex.create_block_mask = lambda *a, **k: None
-        _att.flex_attention = _flex
-        torch.nn.attention = _att
-        sys.modules["torch.nn.attention"] = _att
-        sys.modules["torch.nn.attention.flex_attention"] = _flex
-    elif not hasattr(torch.nn.attention, "flex_attention"):
+    try:
+        import torch.nn.attention.flex_attention  # noqa: F401
+    except ImportError:
+        if not hasattr(torch.nn, "attention"):
+            _att = types.ModuleType("torch.nn.attention")
+            torch.nn.attention = _att
+            sys.modules["torch.nn.attention"] = _att
         _flex = types.ModuleType("torch.nn.attention.flex_attention")
         _flex.BlockMask = type("BlockMask", (), {})
         _flex.create_block_mask = lambda *a, **k: None
@@ -75,15 +77,12 @@ try:
 except Exception:
     pass
 
-# Ensure all user site-packages and system dist-packages are in sys.path
+# Ensure user site-packages and matching dist-packages are in sys.path
 for p in [
     site.getusersitepackages(),
-    os.path.expanduser("~/.local/lib/python3.10/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.11/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.12/site-packages"),
-    "/usr/local/lib/python3.10/dist-packages",
+    os.path.expanduser(f"~/.local/lib/{_cur_py}/site-packages"),
+    f"/usr/local/lib/{_cur_py}/dist-packages",
     "/usr/lib/python3/dist-packages",
-    "/usr/lib/python3.10",
 ]:
     if p and os.path.exists(p) and p not in sys.path:
         sys.path.append(p)

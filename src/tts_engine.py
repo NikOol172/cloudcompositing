@@ -6,6 +6,11 @@ Optimized for CUDA / Pod GPUs and CPU inference.
 
 import os
 import sys
+
+# Strip foreign Python version paths injected via PYTHONPATH (e.g. python3.10 when running Python 3.11)
+_cur_py = f"python{sys.version_info.major}.{sys.version_info.minor}"
+sys.path = [p for p in sys.path if not ("/python3." in p and _cur_py not in p)]
+
 import site
 import argparse
 import time
@@ -22,25 +27,22 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-# Configure caches on Drive D: to avoid filling system drive C:
+# Configure caches without clobbering parent env if already set
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ["HF_HOME"] = os.path.join(base_dir, ".hf_cache")
-os.environ["HF_HUB_CACHE"] = os.path.join(base_dir, ".hf_cache", "hub")
-os.environ["HUGGINGFACE_HUB_CACHE"] = os.path.join(base_dir, ".hf_cache", "hub")
-os.environ["TORCH_HOME"] = os.path.join(base_dir, ".torch_cache")
-os.environ["COQUI_MODEL_HOME"] = os.path.join(base_dir, ".hf_cache", "coqui")
+os.environ.setdefault("HF_HOME", os.path.join(base_dir, ".hf_cache"))
+os.environ.setdefault("HF_HUB_CACHE", os.path.join(base_dir, ".hf_cache", "hub"))
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", os.path.join(base_dir, ".hf_cache", "hub"))
+os.environ.setdefault("TORCH_HOME", os.path.join(base_dir, ".torch_cache"))
+os.environ.setdefault("COQUI_MODEL_HOME", os.path.join(base_dir, ".hf_cache", "coqui"))
 # Automatically accept non-commercial CPML terms to avoid interactive prompt [y/n]
 os.environ["COQUI_TOS_AGREED"] = "1"
 
-# Ensure user site-packages and standard paths are in sys.path
+# Ensure user site-packages and matching dist-packages are in sys.path
 for p in [
     site.getusersitepackages(),
-    os.path.expanduser("~/.local/lib/python3.10/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.11/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.12/site-packages"),
-    "/usr/local/lib/python3.10/dist-packages",
+    os.path.expanduser(f"~/.local/lib/{_cur_py}/site-packages"),
+    f"/usr/local/lib/{_cur_py}/dist-packages",
     "/usr/lib/python3/dist-packages",
-    "/usr/lib/python3.10",
 ]:
     if p and os.path.exists(p) and p not in sys.path:
         sys.path.append(p)

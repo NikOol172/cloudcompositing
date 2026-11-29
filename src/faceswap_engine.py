@@ -6,23 +6,25 @@ Supports both image and video face swapping with multi-threading and FFmpeg stre
 
 import os
 import sys
+
+# Strip foreign Python version paths injected via PYTHONPATH (e.g. python3.10 when running Python 3.11)
+_cur_py = f"python{sys.version_info.major}.{sys.version_info.minor}"
+sys.path = [p for p in sys.path if not ("/python3." in p and _cur_py not in p)]
+
 import site
 
-# Configure caches on Drive D: to prevent filling Drive C:
+# Configure caches without clobbering parent env if already set
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-os.environ["HF_HOME"] = os.path.join(base_dir, ".hf_cache")
-os.environ["HUGGINGFACE_HUB_CACHE"] = os.path.join(base_dir, ".hf_cache", "hub")
-os.environ["TORCH_HOME"] = os.path.join(base_dir, ".torch_cache")
+os.environ.setdefault("HF_HOME", os.path.join(base_dir, ".hf_cache"))
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", os.path.join(base_dir, ".hf_cache", "hub"))
+os.environ.setdefault("TORCH_HOME", os.path.join(base_dir, ".torch_cache"))
 
-# Ensure all user site-packages and system dist-packages are in sys.path
+# Ensure user site-packages and matching dist-packages are in sys.path
 for p in [
     site.getusersitepackages(),
-    os.path.expanduser("~/.local/lib/python3.10/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.11/site-packages"),
-    os.path.expanduser("~/.local/lib/python3.12/site-packages"),
-    "/usr/local/lib/python3.10/dist-packages",
+    os.path.expanduser(f"~/.local/lib/{_cur_py}/site-packages"),
+    f"/usr/local/lib/{_cur_py}/dist-packages",
     "/usr/lib/python3/dist-packages",
-    "/usr/lib/python3.10",
 ]:
     if p and os.path.exists(p) and p not in sys.path:
         sys.path.append(p)
@@ -41,11 +43,17 @@ def parse_args():
     parser.add_argument("--target", required=True, help="Path to target image or video")
     parser.add_argument("--output", required=True, help="Path to output file")
     
-    # Default model path relative to script or workspace
+    # Default model path relative to script, workspace, or ComfyUI insightface directory
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    default_model = os.path.join(os.path.dirname(script_dir), "models", "inswapper_128.onnx")
-    if not os.path.exists(default_model):
-        default_model = "/home/nhou/dev/runpod/models/inswapper_128.onnx"
+    candidate_models = [
+        os.path.join(os.path.dirname(script_dir), "models", "inswapper_128.onnx"),
+        "/workspace/ComfyUI/models/insightface/inswapper_128.onnx",
+        "/workspace/models/inswapper_128.onnx",
+        "/app/ComfyUI/models/insightface/inswapper_128.onnx",
+        os.path.expanduser("~/.insightface/models/inswapper_128.onnx"),
+        "/home/nhou/dev/runpod/models/inswapper_128.onnx",
+    ]
+    default_model = next((p for p in candidate_models if os.path.exists(p)), candidate_models[0])
         
     parser.add_argument("--model", default=default_model, help="Path to inswapper_128.onnx")
     parser.add_argument("--face-index", type=int, default=0, help="Face index to swap (default: 0 = largest face, -1 = all)")
@@ -83,9 +91,13 @@ def main():
     print(f"[INFO] Initializing InsightFace analysis and Inswapper model with providers: {providers}...")
     # Initialize face analyzer (buffalo_l)
     app = FaceAnalysis(name="buffalo_l", providers=providers)
-    app.prepare(ctx_id=0 if "CUDAExecutionProvider" in providers else -1, det_size=(320, 320))
+    app.prepare(ctx_id=0 if "CUDAExecutionProvider" in providers else -1, det_size=(640, 640))
 
     # Initialize inswapper model
+    if not os.path.exists(args.model):
+        print(f"[ERROR] Inswapper model file not found: '{args.model}'", file=sys.stderr)
+        sys.exit(1)
+    print(f"[INFO] Loading Inswapper model from: {args.model}")
     swapper = insightface.model_zoo.get_model(args.model, providers=providers)
 
     # Load source face

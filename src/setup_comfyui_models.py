@@ -44,6 +44,7 @@ def main():
         return
         
     checkpoints_dir = os.path.join(comfyui_base, "models", "checkpoints")
+    text_encoders_dir = os.path.join(comfyui_base, "models", "text_encoders")
     insightface_dir = os.path.join(comfyui_base, "models", "insightface")
     
     hf_token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
@@ -53,6 +54,7 @@ def main():
     models = [
         ("stabilityai/stable-diffusion-xl-base-1.0", "sd_xl_base_1.0.safetensors", checkpoints_dir, False),
         ("Lightricks/LTX-Video", "ltx-video-2b-v0.9.1.safetensors", checkpoints_dir, True),
+        ("comfyanonymous/flux_text_encoders", "t5xxl_fp8_e4m3fn_scaled.safetensors", text_encoders_dir, False),
         ("ezioruan/inswapper_128.onnx", "inswapper_128.onnx", insightface_dir, False)
     ]
     

@@ -45,16 +45,13 @@ try:
     if not hasattr(_dist, "device_mesh"):
         setattr(_dist, "device_mesh", types.SimpleNamespace(DeviceMesh=type("DeviceMesh", (), {}), init_device_mesh=lambda *a, **k: None))
     
-    if not hasattr(torch.nn, "attention"):
-        _att = types.ModuleType("torch.nn.attention")
-        _flex = types.ModuleType("torch.nn.attention.flex_attention")
-        _flex.BlockMask = type("BlockMask", (), {})
-        _flex.create_block_mask = lambda *a, **k: None
-        _att.flex_attention = _flex
-        torch.nn.attention = _att
-        sys.modules["torch.nn.attention"] = _att
-        sys.modules["torch.nn.attention.flex_attention"] = _flex
-    elif not hasattr(torch.nn.attention, "flex_attention"):
+    try:
+        import torch.nn.attention.flex_attention  # noqa: F401
+    except ImportError:
+        if not hasattr(torch.nn, "attention"):
+            _att = types.ModuleType("torch.nn.attention")
+            torch.nn.attention = _att
+            sys.modules["torch.nn.attention"] = _att
         _flex = types.ModuleType("torch.nn.attention.flex_attention")
         _flex.BlockMask = type("BlockMask", (), {})
         _flex.create_block_mask = lambda *a, **k: None

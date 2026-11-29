@@ -1,11 +1,11 @@
 {
   "1": {
     "inputs": {
-      "ckpt_name": "ltx-video-2.0.1.safetensors"
+      "ckpt_name": "ltx-video-2b-v0.9.1.safetensors"
     },
     "class_type": "CheckpointLoaderSimple",
     "_meta": {
-      "title": "Load Checkpoint (LTX)"
+      "title": "Load LTX-Video Checkpoint"
     }
   },
   "2": {
@@ -19,10 +19,20 @@
   },
   "3": {
     "inputs": {
+      "clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "ltxv"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load T5-XXL Text Encoder (LTXV)"
+    }
+  },
+  "4": {
+    "inputs": {
       "text": "prompt here",
       "clip": [
-        "1",
-        1
+        "3",
+        0
       ]
     },
     "class_type": "CLIPTextEncode",
@@ -30,12 +40,12 @@
       "title": "CLIP Text Encode (Positive)"
     }
   },
-  "4": {
+  "5": {
     "inputs": {
-      "text": "",
+      "text": "low quality, worst quality, deformed, distorted, disfigured, motion smear, motion artifacts, fused fingers, bad anatomy, weird hand, ugly, text, watermark",
       "clip": [
-        "1",
-        1
+        "3",
+        0
       ]
     },
     "class_type": "CLIPTextEncode",
@@ -43,56 +53,130 @@
       "title": "CLIP Text Encode (Negative)"
     }
   },
-  "5": {
+  "6": {
     "inputs": {
-      "width": 768,
-      "height": 512,
-      "length": 129,
-      "batch_size": 1,
+      "positive": [
+        "4",
+        0
+      ],
+      "negative": [
+        "5",
+        0
+      ],
+      "frame_rate": 24.0
+    },
+    "class_type": "LTXVConditioning",
+    "_meta": {
+      "title": "LTXV Conditioning"
+    }
+  },
+  "7": {
+    "inputs": {
       "image": [
         "2",
         0
-      ]
+      ],
+      "img_compression": 35
     },
-    "class_type": "LTXVideoLatentImage",
+    "class_type": "LTXVPreprocess",
     "_meta": {
-      "title": "LTX Video Latent Image"
+      "title": "LTXV Preprocess"
     }
   },
-  "6": {
+  "8": {
     "inputs": {
-      "seed": 0,
-      "steps": 25,
+      "positive": [
+        "6",
+        0
+      ],
+      "negative": [
+        "6",
+        1
+      ],
+      "vae": [
+        "1",
+        2
+      ],
+      "image": [
+        "7",
+        0
+      ],
+      "width": 576,
+      "height": 1024,
+      "length": 97,
+      "batch_size": 1,
+      "strength": 1.0
+    },
+    "class_type": "LTXVImgToVideo",
+    "_meta": {
+      "title": "LTXV Image to Video"
+    }
+  },
+  "9": {
+    "inputs": {
+      "steps": 30,
+      "max_shift": 2.05,
+      "base_shift": 0.95,
+      "stretch": true,
+      "terminal": 0.1,
+      "latent": [
+        "8",
+        2
+      ]
+    },
+    "class_type": "LTXVScheduler",
+    "_meta": {
+      "title": "LTXV Scheduler"
+    }
+  },
+  "10": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect",
+    "_meta": {
+      "title": "Sampler Select"
+    }
+  },
+  "11": {
+    "inputs": {
+      "add_noise": true,
+      "noise_seed": 0,
       "cfg": 3.0,
-      "sampler_name": "euler",
-      "scheduler": "normal",
-      "denoise": 1,
       "model": [
         "1",
         0
       ],
       "positive": [
-        "3",
+        "8",
         0
       ],
       "negative": [
-        "4",
+        "8",
+        1
+      ],
+      "sampler": [
+        "10",
+        0
+      ],
+      "sigmas": [
+        "9",
         0
       ],
       "latent_image": [
-        "5",
-        0
+        "8",
+        2
       ]
     },
-    "class_type": "KSampler",
+    "class_type": "SamplerCustom",
     "_meta": {
-      "title": "KSampler"
+      "title": "SamplerCustom (LTX-Video I2V)"
     }
   },
-  "7": {
+  "12": {
     "inputs": {
       "samples": [
-        "6",
+        "11",
         0
       ],
       "vae": [
@@ -102,19 +186,23 @@
     },
     "class_type": "VAEDecode",
     "_meta": {
-      "title": "VAE Decode"
+      "title": "LTXV 3D VAE Decode"
     }
   },
-  "8": {
+  "13": {
     "inputs": {
       "frame_rate": 24,
       "loop_count": 0,
-      "filename_prefix": "LTX_Video",
+      "filename_prefix": "LTX_I2V",
       "format": "video/h264-mp4",
+      "pix_fmt": "yuv420p",
+      "crf": 19,
+      "save_metadata": true,
+      "trim_to_audio": false,
       "pingpong": false,
       "save_output": true,
       "images": [
-        "7",
+        "12",
         0
       ]
     },

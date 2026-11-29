@@ -64,6 +64,12 @@ if [ ! -d "$COMFY_DIR" ]; then
     git clone https://github.com/comfyanonymous/ComfyUI.git "$COMFY_DIR"
 fi
 
+# Ensure ComfyUI-VideoHelperSuite is installed for Vid2Vid / I2V workflows
+if [ ! -d "$COMFY_DIR/custom_nodes/ComfyUI-VideoHelperSuite" ]; then
+    echo "📦 Installing ComfyUI-VideoHelperSuite..."
+    git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git "$COMFY_DIR/custom_nodes/ComfyUI-VideoHelperSuite"
+fi
+
 # Install ComfyUI dependencies (it's safe to run this multiple times, pip will use cache)
 echo "📦 Installing ComfyUI dependencies..."
 pip install --no-cache-dir -r "$COMFY_DIR/requirements.txt"
