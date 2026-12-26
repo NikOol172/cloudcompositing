@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=33">
+  <link rel="stylesheet" href="style.css?v=35">
 </head>
 <body>
   <div class="app-layout">
@@ -28,6 +28,10 @@
         <button class="nav-item active" data-tab="studio">
           <span class="icon">🎨</span>
           <span data-i18n="nav_studio">AI Generation Studio</span>
+        </button>
+        <button class="nav-item" data-tab="timelapse">
+          <span class="icon">🎞️</span>
+          <span data-i18n="nav_timelapse">Photo Timelapse</span>
         </button>
         <button class="nav-item" data-tab="gallery">
           <span class="icon">📁</span>
@@ -116,6 +120,172 @@
             </button>
           </div>
           <iframe id="comfyui-iframe" src="" style="width: 100%; flex-grow: 1; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; background: #111; display: none;"></iframe>
+        </div>
+      </section>
+
+      <!-- TAB: PHOTO TIMELAPSE -->
+      <section id="tab-timelapse" class="tab-pane">
+        <div class="section-header">
+          <div>
+            <h2>🎞️ AI Photo Timelapse Studio</h2>
+            <p class="subtitle">Transformez 30 à 100 photos souvenirs en un film 16:9 fluide avec transitions vidéo IA (LTX-Video), musique et cartons titre.</p>
+          </div>
+          <div class="tl-project-bar">
+            <select id="tl-project-select" class="tl-select" onchange="loadTimelapseProject(this.value)"></select>
+            <input type="text" id="tl-new-project-name" class="tl-input-sm" placeholder="Nouveau projet (ex: papa_80_ans)">
+            <button type="button" class="btn-secondary" onclick="createTimelapseProject()">➕ Créer</button>
+          </div>
+        </div>
+
+        <div class="tl-layout">
+          <!-- Left: Photos & Order -->
+          <div class="card glass-card tl-panel">
+            <div class="tl-panel-header">
+              <h3>📸 Photos du projet (<span id="tl-photo-count">0</span>)</h3>
+              <div class="tl-header-actions">
+                <button type="button" class="btn-secondary btn-sm" onclick="sortTimelapsePhotosByName()">🔤 Trier A→Z</button>
+                <button type="button" class="btn-secondary btn-sm" onclick="saveTimelapseOrder()">💾 Sauver l'ordre</button>
+              </div>
+            </div>
+
+            <div class="tl-dropzone" id="tl-dropzone" onclick="document.getElementById('tl-photo-input').click()">
+              <input type="file" id="tl-photo-input" multiple accept="image/*" style="display:none" onchange="handleTimelapsePhotosUpload(this.files)">
+              <div class="tl-dropzone-icon">📂</div>
+              <div class="tl-dropzone-text">Cliquez ou glissez-déposez vos photos ici (30 à 100+ photos acceptées)</div>
+              <div class="tl-dropzone-sub" id="tl-upload-status">Astuce : nommez vos fichiers avec l'année (ex: 01_1946.jpg, 02_1955.jpg) pour le tri et l'affichage automatique.</div>
+            </div>
+
+            <div id="tl-photo-grid" class="tl-photo-grid">
+              <div class="tl-empty">Aucune photo dans ce projet. Ajoutez vos photos ci-dessus.</div>
+            </div>
+          </div>
+
+          <!-- Right: Settings, Music, Actions & Preview -->
+          <div class="card glass-card tl-panel">
+            <h3>⚙️ Réglages du film</h3>
+
+            <div class="form-row">
+              <div class="form-group col">
+                <label for="tl-mode">Mode de transition</label>
+                <select id="tl-mode">
+                  <option value="smart" selected>✨ Scènes intelligentes (Photos liées 🔗 → A→B, photo seule → animée)</option>
+                  <option value="transition">🔄 Morphing IA continu entre toutes les photos (A → B)</option>
+                  <option value="animate">🎬 Photo vivante IA par photo + fondu enchaîné</option>
+                  <option value="kenburns">⚡ Aperçu rapide CPU (Ken Burns + fondu, ~15s)</option>
+                </select>
+              </div>
+              <div class="form-group col">
+                <label for="tl-fit-mode">Cadrage photos portrait/paysage</label>
+                <select id="tl-fit-mode">
+                  <option value="blur_pad" selected>🖼️ Fond flouté élégant (recommandé)</option>
+                  <option value="smart_crop">👤 Recadrage centré sur le visage</option>
+                  <option value="pad_black">⬛ Bandes noires classiques</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group col">
+                <label for="tl-resolution">Format vidéo</label>
+                <select id="tl-resolution">
+                  <option value="1024x576" selected>📺 Paysage 16:9 (1024×576 → 1080p TV)</option>
+                  <option value="576x1024">📱 Vertical 9:16 (576×1024 → 1080×1920)</option>
+                  <option value="768x448">⚡ Paysage 16:9 rapide (768×448 → 1080p)</option>
+                </select>
+              </div>
+              <div class="form-group col">
+                <label for="tl-clip-seconds">Durée par transition (sec)</label>
+                <select id="tl-clip-seconds">
+                  <option value="1.5">1.5 s (rapide / dynamique)</option>
+                  <option value="2.0" selected>2.0 s (équilibré — recommandé)</option>
+                  <option value="2.5">2.5 s (doux)</option>
+                  <option value="3.0">3.0 s (lent / cinématique)</option>
+                </select>
+              </div>
+              <div class="form-group col">
+                <label for="tl-steps">Qualité IA (steps)</label>
+                <input type="number" id="tl-steps" value="28" min="12" max="50">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="tl-prompt">Prompt global des transitions IA</label>
+              <textarea id="tl-prompt" rows="2">Smooth cinematic transition between cherished family photographs, gentle natural movement, warm nostalgic lighting, seamless organic morphing, preserve facial features clearly, filmic look</textarea>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group col">
+                <label for="tl-title">Carton Titre (début)</label>
+                <input type="text" id="tl-title" placeholder="ex: Joyeux 80e anniversaire Papa">
+              </div>
+              <div class="form-group col">
+                <label for="tl-subtitle">Sous-titre (début)</label>
+                <input type="text" id="tl-subtitle" placeholder="ex: 1946 – 2026">
+              </div>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group col">
+                <label for="tl-end-title">Carton de Fin (optionnel)</label>
+                <input type="text" id="tl-end-title" placeholder="ex: Bon 80e anniversaire !">
+              </div>
+              <div class="form-group col">
+                <label for="tl-end-subtitle">Sous-titre de Fin</label>
+                <input type="text" id="tl-end-subtitle" placeholder="ex: Avec tout notre amour">
+              </div>
+            </div>
+
+            <div class="tl-checkbox-row">
+              <label class="tl-check"><input type="checkbox" id="tl-show-year" checked> Afficher l'année/légende en bas à droite</label>
+              <label class="tl-check"><input type="checkbox" id="tl-upscale-1080p" checked> Upscale final Full HD 1080p (TV)</label>
+            </div>
+
+            <div class="tl-music-box">
+              <div>
+                <strong>🎵 Musique de fond :</strong>
+                <span id="tl-music-name" class="tl-muted">Aucune musique</span>
+              </div>
+              <div class="tl-music-actions">
+                <input type="file" id="tl-music-input" accept="audio/*" style="display:none" onchange="handleTimelapseMusicUpload(this.files)">
+                <button type="button" class="btn-secondary btn-sm" onclick="document.getElementById('tl-music-input').click()">🎵 Choisir MP3/WAV</button>
+                <button type="button" class="btn-secondary btn-sm" id="tl-btn-del-music" style="display:none" onclick="deleteTimelapseMusic()">🗑️</button>
+              </div>
+            </div>
+
+            <div class="tl-action-buttons">
+              <button type="button" class="btn-primary btn-glow" id="tl-btn-generate" onclick="startTimelapseJob({ modeOverride: null, assembleOnly: false })">
+                🚀 Générer le Timelapse IA
+              </button>
+              <button type="button" class="btn-secondary" onclick="startTimelapseJob({ modeOverride: 'kenburns', assembleOnly: false })" title="Génère un aperçu rapide sans GPU pour valider l'ordre, les titres et la musique">
+                ⚡ Aperçu rapide CPU
+              </button>
+              <button type="button" class="btn-secondary" onclick="startTimelapseJob({ modeOverride: null, assembleOnly: true })" title="Réassemble les clips existants (ex: après changement de musique ou de titre)">
+                🎬 Réassembler
+              </button>
+            </div>
+
+            <div id="tl-progress-box" class="tl-progress-box" style="display:none;">
+              <div class="tl-progress-title" id="tl-progress-text">Génération en cours...</div>
+              <div class="tl-progress-bar-bg"><div class="tl-progress-bar-fill" id="tl-progress-fill" style="width: 5%"></div></div>
+            </div>
+
+            <div id="tl-final-video-box" class="tl-final-video-box" style="display:none;">
+              <div class="tl-panel-header">
+                <h3>🎉 Film final prêt</h3>
+                <a id="tl-download-link" class="btn-secondary btn-sm" href="#" download>⬇️ Télécharger MP4</a>
+              </div>
+              <video id="tl-final-video" controls playsinline class="tl-video-player"></video>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom: Generated Clips Reviewer (Regenerate individual clips in 1 click) -->
+        <div class="card glass-card tl-clips-section" id="tl-clips-section" style="display:none;">
+          <div class="tl-panel-header">
+            <h3>🎬 Clips générés (<span id="tl-clips-count">0</span>) — cliquez sur 🔄 pour régénérer un seul clip</h3>
+            <button type="button" class="btn-secondary btn-sm" onclick="loadTimelapseProject(tlState.currentProject)">🔄 Actualiser</button>
+          </div>
+          <div id="tl-clips-grid" class="tl-clips-grid"></div>
         </div>
       </section>
 
@@ -1540,6 +1710,6 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=33"></script>
+  <script src="app.js?v=35"></script>
 </body>
 </html>

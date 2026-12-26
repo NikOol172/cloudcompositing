@@ -169,6 +169,19 @@ def inject_workflow_params(workflow, args):
                 inputs["width"] = args.width
             if args.height is not None:
                 inputs["height"] = args.height
+        elif class_type == "LTXVImgToVideo":
+            if args.width is not None:
+                inputs["width"] = args.width
+            if args.height is not None:
+                inputs["height"] = args.height
+            if getattr(args, "length", None) is not None:
+                inputs["length"] = args.length
+        elif class_type == "LTXVConditioning":
+            if getattr(args, "fps", None) is not None:
+                inputs["frame_rate"] = float(args.fps)
+        elif class_type == "VHS_VideoCombine":
+            if getattr(args, "fps", None) is not None:
+                inputs["frame_rate"] = int(args.fps)
 
     # Inject positive prompt into CLIPTextEncode nodes connected to sampler positive input
     prompt_injected = False
@@ -199,8 +212,10 @@ def main():
     parser.add_argument("--workflow", type=str, required=True, help="Path to JSON workflow API file")
     parser.add_argument("--server", type=str, default="127.0.0.1:8188", help="ComfyUI Server Address")
     parser.add_argument("--input_image", type=str, default=None, help="Input image/video for LoadImage or VHS_LoadVideo nodes")
-    parser.add_argument("--input_image2", type=str, default=None, help="Second input image (Source Face for FaceSwap)")
+    parser.add_argument("--input_image2", type=str, default=None, help="Second input image (Source Face for FaceSwap or End Frame for Transitions)")
     parser.add_argument("--strength", type=float, default=None, help="Denoise strength for Img2Img / Vid2Vid")
+    parser.add_argument("--length", type=int, default=None, help="Video frame count for LTXVImgToVideo (must be 8n+1, e.g. 33, 49, 73)")
+    parser.add_argument("--fps", type=int, default=None, help="Output frame rate for video workflows")
 
     args = parser.parse_args()
 
@@ -244,9 +259,9 @@ def main():
     elif uploaded_image_name and uploaded_image2_name:
         for node in load_image_nodes:
             title = node.get("_meta", {}).get("title", "").lower()
-            if "source" in title or "face" in title:
+            if "source" in title or "face" in title or "end" in title or "last" in title:
                 node["inputs"]["image"] = uploaded_image2_name
-            elif "target" in title or "base" in title:
+            elif "target" in title or "base" in title or "start" in title or "first" in title:
                 node["inputs"]["image"] = uploaded_image_name
             else:
                 if node == load_image_nodes[0]:

@@ -222,6 +222,15 @@ pub async fn start_server(port: u16, open_browser: bool) -> anyhow::Result<()> {
         .route("/api/lora/autocaption", post(autocaption_dataset))
         .route("/api/lora/caption", post(save_dataset_caption))
         .route("/api/lora/train", post(start_lora_training))
+        .route("/api/timelapse/projects", get(list_timelapse_projects))
+        .route("/api/timelapse/projects/:name", get(get_timelapse_project))
+        .route("/api/timelapse/projects/:name/photos", post(upload_timelapse_photos))
+        .route("/api/timelapse/projects/:name/photos/:filename", delete(delete_timelapse_photo))
+        .route("/api/timelapse/projects/:name/order", post(save_timelapse_order))
+        .route("/api/timelapse/projects/:name/photo/:filename", get(serve_timelapse_photo))
+        .route("/api/timelapse/projects/:name/music", post(upload_timelapse_music).delete(delete_timelapse_music))
+        .route("/api/timelapse/projects/:name/clip/:filename", get(serve_timelapse_clip))
+        .route("/api/timelapse/generate", post(start_timelapse_generation))
         .route("/api/network", get(get_network_info))
         .fallback_service(ServeDir::new("web").fallback(get(serve_embedded_fallback)))
         .layer(axum::extract::DefaultBodyLimit::max(500 * 1024 * 1024))
@@ -2939,4 +2948,638 @@ async fn start_comfyui(State(state): State<AppState>) -> Json<ComfyUIResponse> {
             })
         }
     }
+}
+
+// ==============================================================================
+// AI Photo Timelapse Studio Endpoints
+// ==============================================================================
+
+#[derive(Serialize, Deserialize, Clone)]
+struct TimelapsePhotoEntry {
+    filename: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    group_with_prev: bool,
+}
+
+#[derive(Deserialize)]
+struct SaveTimelapseOrderPayload {
+    photos: Vec<TimelapsePhotoEntry>,
+}
+
+#[derive(Deserialize)]
+struct GenerateTimelapsePayload {
+    project: String,
+    mode: Option<String>,
+    fit_mode: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    clip_seconds: Option<f32>,
+    crossfade: Option<f32>,
+    steps: Option<u32>,
+    seed: Option<u64>,
+    prompt: Option<String>,
+    title: Option<String>,
+    subtitle: Option<String>,
+    end_title: Option<String>,
+    end_subtitle: Option<String>,
+    show_year: Option<bool>,
+    upscale_1080p: Option<bool>,
+    regen_clips: Option<String>,
+    force: Option<bool>,
+    assemble_only: Option<bool>,
+}
+
+fn sanitize_timelapse_segment(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let final_name = Path::new(&cleaned)
+        .file_name()?
+        .to_str()?
+        .trim()
+        .to_string();
+    if final_name.is_empty() || final_name == "." || final_name == ".." {
+        None
+    } else {
+        Some(final_name)
+    }
+}
+
+fn is_image_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff"))
+        .unwrap_or(false)
+}
+
+fn find_project_music(project_dir: &Path) -> Option<String> {
+    if let Ok(entries) = std::fs::read_dir(project_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = name.to_lowercase();
+                    if lower.starts_with("music.")
+                        && (lower.ends_with(".mp3")
+                            || lower.ends_with(".wav")
+                            || lower.ends_with(".m4a")
+                            || lower.ends_with(".ogg")
+                            || lower.ends_with(".flac"))
+                    {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn list_timelapse_projects(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let base = state.workspace_dir.join("timelapses");
+    let mut projects = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir(&base) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let photos_dir = p.join("photos");
+                    let photo_count = std::fs::read_dir(&photos_dir)
+                        .ok()
+                        .map(|rd| rd.flatten().filter(|e| e.path().is_file() && is_image_ext(&e.path())).count())
+                        .unwrap_or(0);
+                    let clips_dir = p.join("clips");
+                    let clip_count = std::fs::read_dir(&clips_dir)
+                        .ok()
+                        .map(|rd| {
+                            rd.flatten()
+                                .filter(|e| {
+                                    e.path().extension().and_then(|x| x.to_str()) == Some("mp4")
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let music = find_project_music(&p);
+                    let manifest_output = std::fs::read_to_string(p.join("manifest.json"))
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                        .and_then(|v| v.get("output").and_then(|o| o.as_str()).map(|s| s.to_string()))
+                        .and_then(|o| Path::new(&o).file_name().and_then(|f| f.to_str()).map(|s| s.to_string()));
+
+                    projects.push(serde_json::json!({
+                        "name": name,
+                        "photo_count": photo_count,
+                        "clip_count": clip_count,
+                        "music": music,
+                        "output_file": manifest_output,
+                    }));
+                }
+            }
+        }
+    }
+    projects.sort_by(|a, b| {
+        a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+    });
+
+    Json(serde_json::json!({ "projects": projects }))
+}
+
+async fn get_timelapse_project(
+    State(state): State<AppState>,
+    AxumPath(project_name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    let photos_dir = project_dir.join("photos");
+    tokio::fs::create_dir_all(&photos_dir).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut available: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(&photos_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && is_image_ext(&p) {
+                if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+                    available.insert(fname.to_string());
+                }
+            }
+        }
+    }
+
+    let mut ordered: Vec<TimelapsePhotoEntry> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    if let Ok(order_str) = std::fs::read_to_string(project_dir.join("order.json")) {
+        if let Ok(saved) = serde_json::from_str::<Vec<TimelapsePhotoEntry>>(&order_str) {
+            for item in saved {
+                if available.contains(&item.filename) && seen.insert(item.filename.clone()) {
+                    ordered.push(item);
+                }
+            }
+        }
+    }
+
+    let mut remaining: Vec<String> = available
+        .into_iter()
+        .filter(|f| !seen.contains(f))
+        .collect();
+    remaining.sort_by(|a, b| {
+        let sa = Path::new(a).file_stem().and_then(|s| s.to_str()).unwrap_or(a).to_lowercase();
+        let sb = Path::new(b).file_stem().and_then(|s| s.to_str()).unwrap_or(b).to_lowercase();
+        sa.cmp(&sb).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    });
+    for fname in remaining {
+        ordered.push(TimelapsePhotoEntry {
+            filename: fname,
+            label: String::new(),
+            prompt: String::new(),
+            group_with_prev: false,
+        });
+    }
+
+    let music = find_project_music(&project_dir);
+    let manifest: Option<serde_json::Value> = std::fs::read_to_string(project_dir.join("manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+
+    let output_file = manifest
+        .as_ref()
+        .and_then(|m| m.get("output").and_then(|o| o.as_str()))
+        .and_then(|o| {
+            let fname = Path::new(o).file_name()?.to_str()?;
+            if state.workspace_dir.join(fname).exists() {
+                Some(fname.to_string())
+            } else {
+                None
+            }
+        });
+
+    Ok(Json(serde_json::json!({
+        "name": name,
+        "photos": ordered,
+        "music": music,
+        "manifest": manifest,
+        "output_file": output_file,
+    })))
+}
+
+async fn upload_timelapse_photos(
+    State(state): State<AppState>,
+    AxumPath(project_name): AxumPath<String>,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let photos_dir = state.workspace_dir.join("timelapses").join(&name).join("photos");
+    tokio::fs::create_dir_all(&photos_dir).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut uploaded = Vec::new();
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Some(filename) = field.file_name() {
+            let safe_file = Path::new(filename)
+                .file_name()
+                .and_then(|f| f.to_str())
+                .ok_or(StatusCode::BAD_REQUEST)?
+                .to_string();
+            let target = photos_dir.join(&safe_file);
+            let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            tokio::fs::write(&target, data).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            uploaded.push(safe_file);
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "status": "success",
+        "project": name,
+        "uploaded_count": uploaded.len(),
+        "files": uploaded,
+    })))
+}
+
+async fn delete_timelapse_photo(
+    State(state): State<AppState>,
+    AxumPath((project_name, filename)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let safe_file = Path::new(&filename)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let target = state.workspace_dir.join("timelapses").join(&name).join("photos").join(safe_file);
+    if target.exists() {
+        tokio::fs::remove_file(&target).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok(Json(serde_json::json!({ "status": "deleted", "filename": safe_file })))
+}
+
+async fn save_timelapse_order(
+    State(state): State<AppState>,
+    AxumPath(project_name): AxumPath<String>,
+    Json(payload): Json<SaveTimelapseOrderPayload>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    tokio::fs::create_dir_all(&project_dir).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let serialized = serde_json::to_string_pretty(&payload.photos).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    tokio::fs::write(project_dir.join("order.json"), serialized)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(serde_json::json!({ "status": "saved", "count": payload.photos.len() })))
+}
+
+async fn serve_timelapse_photo(
+    State(state): State<AppState>,
+    AxumPath((project_name, filename)): AxumPath<(String, String)>,
+) -> Result<Response, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let safe_file = Path::new(&filename)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let file_path = state.workspace_dir.join("timelapses").join(&name).join("photos").join(safe_file);
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let mime_type = mime_guess::from_path(&file_path).first_or_octet_stream().to_string();
+    let bytes = tokio::fs::read(&file_path).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut response = Response::new(bytes.into());
+    if let Ok(hdr) = mime_type.parse() {
+        response.headers_mut().insert(axum::http::header::CONTENT_TYPE, hdr);
+    }
+    Ok(response)
+}
+
+async fn upload_timelapse_music(
+    State(state): State<AppState>,
+    AxumPath(project_name): AxumPath<String>,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    tokio::fs::create_dir_all(&project_dir).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Remove previous music file if any
+    if let Some(prev) = find_project_music(&project_dir) {
+        let _ = tokio::fs::remove_file(project_dir.join(prev)).await;
+    }
+
+    let mut saved_name = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Some(filename) = field.file_name() {
+            let ext = Path::new(filename)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp3")
+                .to_lowercase();
+            let target_name = format!("music.{}", ext);
+            let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            tokio::fs::write(project_dir.join(&target_name), data)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            saved_name = Some(target_name);
+            break;
+        }
+    }
+
+    match saved_name {
+        Some(f) => Ok(Json(serde_json::json!({ "status": "success", "music": f }))),
+        None => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
+async fn delete_timelapse_music(
+    State(state): State<AppState>,
+    AxumPath(project_name): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    if let Some(prev) = find_project_music(&project_dir) {
+        let _ = tokio::fs::remove_file(project_dir.join(prev)).await;
+    }
+    Ok(Json(serde_json::json!({ "status": "deleted" })))
+}
+
+async fn serve_timelapse_clip(
+    State(state): State<AppState>,
+    AxumPath((project_name, filename)): AxumPath<(String, String)>,
+) -> Result<Response, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let safe_file = Path::new(&filename)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let file_path = state.workspace_dir.join("timelapses").join(&name).join("clips").join(safe_file);
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let bytes = tokio::fs::read(&file_path).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut response = Response::new(bytes.into());
+    if let Ok(hdr) = "video/mp4".parse() {
+        response.headers_mut().insert(axum::http::header::CONTENT_TYPE, hdr);
+    }
+    Ok(response)
+}
+
+async fn start_timelapse_generation(
+    State(state): State<AppState>,
+    Json(payload): Json<GenerateTimelapsePayload>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let project = sanitize_timelapse_segment(&payload.project).ok_or(StatusCode::BAD_REQUEST)?;
+    let project_dir = state.workspace_dir.join("timelapses").join(&project);
+    let photos_dir = project_dir.join("photos");
+    if !photos_dir.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let mode = payload.mode.unwrap_or_else(|| "smart".to_string());
+    let fit_mode = payload.fit_mode.unwrap_or_else(|| "blur_pad".to_string());
+    let width = payload.width.unwrap_or(1024);
+    let height = payload.height.unwrap_or(576);
+    let fps = payload.fps.unwrap_or(24);
+    let clip_seconds = payload.clip_seconds.unwrap_or(2.0);
+    let crossfade = payload.crossfade.unwrap_or(0.45);
+    let steps = payload.steps.unwrap_or(28);
+    let seed = payload.seed.unwrap_or(42);
+    let prompt = payload.prompt.unwrap_or_default();
+    let title = payload.title.unwrap_or_default();
+    let subtitle = payload.subtitle.unwrap_or_default();
+    let end_title = payload.end_title.unwrap_or_default();
+    let end_subtitle = payload.end_subtitle.unwrap_or_default();
+    let show_year = payload.show_year.unwrap_or(true);
+    let upscale_1080p = payload.upscale_1080p.unwrap_or(true);
+    let regen_clips = payload.regen_clips.unwrap_or_default();
+    let force = payload.force.unwrap_or(false);
+    let assemble_only = payload.assemble_only.unwrap_or(false);
+
+    let output_filename = format!("timelapse_{}.mp4", project);
+    let output_path = state.workspace_dir.join(&output_filename);
+    let music_path = find_project_music(&project_dir).map(|m| project_dir.join(m));
+
+    let job_id = format!("job_{}", rand::random::<u32>());
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let action_label = if assemble_only {
+        format!("Re-assembling timelapse '{}'...", project)
+    } else if !regen_clips.is_empty() {
+        format!("Regenerating clip(s) {} for '{}'...", regen_clips, project)
+    } else {
+        format!("Generating AI Photo Timelapse '{}' (mode: {}, {}x{})", project, mode, width, height)
+    };
+
+    let job = ServerJob {
+        id: job_id.clone(),
+        pipeline_type: "timelapse".to_string(),
+        status: "RUNNING".to_string(),
+        prompt: Some(if prompt.is_empty() { action_label.clone() } else { prompt.clone() }),
+        source: Some(project.clone()),
+        result_file: Some(output_filename.clone()),
+        elapsed_seconds: 0,
+        created_at: now,
+        logs: vec![JobLog {
+            level: "info".to_string(),
+            message: action_label.clone(),
+        }],
+        runpod_job_id: None,
+        runpod_status: None,
+        runpod_endpoint: None,
+        stage_info: Some(action_label),
+    };
+
+    {
+        let mut jobs = state.jobs.lock().await;
+        jobs.insert(0, job);
+    }
+
+    let state_clone = state.clone();
+    let job_id_clone = job_id.clone();
+    let out_file_clone = output_filename.clone();
+
+    tokio::spawn(async move {
+        let start = Instant::now();
+
+        let mut cmd = tokio::process::Command::new(crate::utils::get_python_binary());
+        crate::utils::configure_python_command(&mut cmd);
+        cmd.args([
+            "src/timelapse_engine.py",
+            "--photos-dir", photos_dir.to_str().unwrap_or_default(),
+            "--work-dir", project_dir.to_str().unwrap_or_default(),
+            "--output", output_path.to_str().unwrap_or_default(),
+            "--mode", &mode,
+            "--fit-mode", &fit_mode,
+            "--width", &width.to_string(),
+            "--height", &height.to_string(),
+            "--fps", &fps.to_string(),
+            "--clip-seconds", &format!("{:.2}", clip_seconds),
+            "--crossfade", &format!("{:.2}", crossfade),
+            "--steps", &steps.to_string(),
+            "--seed", &seed.to_string(),
+        ]);
+
+        if !prompt.trim().is_empty() {
+            cmd.args(["--prompt", prompt.trim()]);
+        }
+        if let Some(mp) = music_path {
+            if let Some(s) = mp.to_str() {
+                cmd.args(["--music", s]);
+            }
+        }
+        if !title.trim().is_empty() {
+            cmd.args(["--title", title.trim()]);
+        }
+        if !subtitle.trim().is_empty() {
+            cmd.args(["--subtitle", subtitle.trim()]);
+        }
+        if !end_title.trim().is_empty() {
+            cmd.args(["--end-title", end_title.trim()]);
+        }
+        if !end_subtitle.trim().is_empty() {
+            cmd.args(["--end-subtitle", end_subtitle.trim()]);
+        }
+        if show_year {
+            cmd.arg("--show-year");
+        }
+        if !upscale_1080p {
+            cmd.arg("--no-upscale");
+        }
+        if !regen_clips.trim().is_empty() {
+            cmd.args(["--regen-clips", regen_clips.trim()]);
+        }
+        if force {
+            cmd.arg("--force");
+        }
+        if assemble_only {
+            cmd.arg("--assemble-only");
+        }
+
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let mut jobs = state_clone.jobs.lock().await;
+                if let Some(j) = jobs.iter_mut().find(|job| job.id == job_id_clone) {
+                    j.status = "FAILED".to_string();
+                    j.logs.push(JobLog {
+                        level: "error".to_string(),
+                        message: format!("Failed to start timelapse_engine.py: {}", e),
+                    });
+                }
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+
+        let mut stdout_reader = tokio::io::BufReader::new(stdout).lines();
+        let mut stderr_reader = tokio::io::BufReader::new(stderr).lines();
+
+        let mut stdout_done = false;
+        let mut stderr_done = false;
+
+        while !stdout_done || !stderr_done {
+            tokio::select! {
+                line = stdout_reader.next_line(), if !stdout_done => {
+                    match line {
+                        Ok(Some(line_str)) => {
+                            let mut jobs = state_clone.jobs.lock().await;
+                            if let Some(j) = jobs.iter_mut().find(|job| job.id == job_id_clone) {
+                                j.elapsed_seconds = start.elapsed().as_secs();
+                                if line_str.starts_with("[PROGRESS]") {
+                                    j.stage_info = Some(line_str.clone());
+                                    j.logs.push(JobLog {
+                                        level: "progress".to_string(),
+                                        message: line_str,
+                                    });
+                                } else if line_str.starts_with("[ERROR]") {
+                                    j.logs.push(JobLog {
+                                        level: "error".to_string(),
+                                        message: line_str,
+                                    });
+                                } else {
+                                    j.logs.push(JobLog {
+                                        level: "info".to_string(),
+                                        message: line_str,
+                                    });
+                                }
+                            }
+                        }
+                        _ => stdout_done = true,
+                    }
+                }
+                line = stderr_reader.next_line(), if !stderr_done => {
+                    match line {
+                        Ok(Some(line_str)) => {
+                            let mut jobs = state_clone.jobs.lock().await;
+                            if let Some(j) = jobs.iter_mut().find(|job| job.id == job_id_clone) {
+                                j.logs.push(JobLog {
+                                    level: "warn".to_string(),
+                                    message: line_str,
+                                });
+                            }
+                        }
+                        _ => stderr_done = true,
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        let elapsed = start.elapsed().as_secs();
+
+        let mut jobs = state_clone.jobs.lock().await;
+        if let Some(j) = jobs.iter_mut().find(|job| job.id == job_id_clone) {
+            j.elapsed_seconds = elapsed;
+            match status {
+                Ok(s) if s.success() => {
+                    j.status = "COMPLETED".to_string();
+                    j.stage_info = Some(format!("Terminé en {}s -> {}", elapsed, out_file_clone));
+                    j.logs.push(JobLog {
+                        level: "success".to_string(),
+                        message: format!("🎉 Timelapse terminé en {}s ! Fichier prêt : {}", elapsed, out_file_clone),
+                    });
+                }
+                Ok(s) => {
+                    j.status = "FAILED".to_string();
+                    j.logs.push(JobLog {
+                        level: "error".to_string(),
+                        message: format!("Timelapse process exited with code {:?}", s.code()),
+                    });
+                }
+                Err(e) => {
+                    j.status = "FAILED".to_string();
+                    j.logs.push(JobLog {
+                        level: "error".to_string(),
+                        message: format!("Error waiting for timelapse process: {}", e),
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(Json(serde_json::json!({
+        "id": job_id,
+        "output_file": output_filename,
+    })))
 }

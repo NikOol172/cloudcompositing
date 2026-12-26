@@ -2971,3 +2971,310 @@ audio {
 }
 
 
+
+/* ==========================================================================
+   AI Photo Timelapse Studio
+   ========================================================================== */
+.tl-project-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tl-select,
+.tl-input-sm {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 0.9rem;
+}
+.tl-layout {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .tl-layout {
+    grid-template-columns: 1fr;
+  }
+}
+.tl-panel {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tl-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tl-panel-header h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.tl-header-actions {
+  display: flex;
+  gap: 8px;
+}
+.btn-sm {
+  padding: 6px 10px !important;
+  font-size: 0.82rem !important;
+}
+.tl-dropzone {
+  border: 2px dashed rgba(139, 92, 246, 0.4);
+  border-radius: var(--radius-md);
+  padding: 20px;
+  text-align: center;
+  cursor: pointer;
+  background: rgba(139, 92, 246, 0.06);
+  transition: var(--transition);
+}
+.tl-dropzone:hover,
+.tl-dropzone.dragover {
+  border-color: var(--accent-primary);
+  background: rgba(139, 92, 246, 0.14);
+}
+.tl-dropzone-icon {
+  font-size: 1.8rem;
+  margin-bottom: 6px;
+}
+.tl-dropzone-text {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.tl-dropzone-sub {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+.tl-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 10px;
+  max-height: 620px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.tl-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 28px 12px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+.tl-photo-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.tl-photo-thumb-wrap {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: #0d0e14;
+  overflow: hidden;
+}
+.tl-photo-thumb-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tl-photo-index {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  background: rgba(10, 11, 16, 0.8);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.tl-photo-controls {
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  display: flex;
+  gap: 3px;
+}
+.tl-photo-controls button {
+  background: rgba(10, 11, 16, 0.82);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  width: 24px;
+  height: 22px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.tl-photo-controls button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.tl-photo-controls .tl-btn-del:hover {
+  background: var(--accent-red);
+}
+.tl-photo-meta {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tl-photo-name {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-photo-label-input {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: var(--text-main);
+  font-size: 0.78rem;
+  padding: 3px 6px;
+}
+.tl-checkbox-row {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.tl-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.88rem;
+  color: var(--text-main);
+  cursor: pointer;
+}
+.tl-music-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+.tl-muted {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  margin-left: 6px;
+}
+.tl-music-actions {
+  display: flex;
+  gap: 6px;
+}
+.tl-action-buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tl-progress-box {
+  background: rgba(139, 92, 246, 0.1);
+  border: 1px solid rgba(139, 92, 246, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+}
+.tl-progress-title {
+  font-size: 0.88rem;
+  margin-bottom: 8px;
+}
+.tl-progress-bar-bg {
+  height: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.tl-progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan));
+  transition: width 0.35s ease;
+}
+.tl-final-video-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+.tl-video-player {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: #000;
+  max-height: 360px;
+}
+.tl-clips-section {
+  margin-top: 20px;
+  padding: 20px;
+}
+.tl-clips-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+.tl-clip-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tl-clip-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.tl-clip-badge {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--accent-cyan);
+}
+.tl-clip-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 6px;
+}
+.tl-clip-pending {
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.tl-clip-label {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-photo-card.tl-grouped {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 1px rgba(6, 182, 212, 0.35);
+}
+.tl-photo-controls .tl-btn-link.active {
+  background: var(--accent-cyan);
+  color: #06121a;
+  border-color: var(--accent-cyan);
+}

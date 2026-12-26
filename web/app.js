@@ -330,6 +330,8 @@ function switchTab(tabName) {
 
   if (tabName === 'gallery') {
     loadMedia();
+  } else if (tabName === 'timelapse') {
+    initTimelapseTab();
   } else if (tabName === 'prompts') {
     loadPrompts();
   } else if (tabName === 'jobs') {
@@ -3548,3 +3550,439 @@ async function startComfyUIServer() {
 }
 
 window.startComfyUIServer = startComfyUIServer;
+
+// ----------------------------------------------------
+// AI Photo Timelapse Studio
+// ----------------------------------------------------
+const tlState = {
+  currentProject: 'papa_80_ans',
+  photos: [],
+  music: null,
+  manifest: null,
+  outputFile: null,
+  activeJobId: null,
+  pollTimer: null,
+  initialized: false,
+};
+
+async function initTimelapseTab() {
+  if (!tlState.initialized) {
+    tlState.initialized = true;
+    const dz = document.getElementById('tl-dropzone');
+    if (dz) {
+      dz.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dz.classList.add('dragover');
+      });
+      dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+      dz.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dz.classList.remove('dragover');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          handleTimelapsePhotosUpload(e.dataTransfer.files);
+        }
+      });
+    }
+  }
+  await refreshTimelapseProjectsList();
+  await loadTimelapseProject(tlState.currentProject);
+}
+
+async function refreshTimelapseProjectsList() {
+  try {
+    const res = await fetch('/api/timelapse/projects');
+    const data = await res.json();
+    const select = document.getElementById('tl-project-select');
+    if (!select) return;
+    const projects = data.projects || [];
+    const names = projects.map(p => p.name);
+    if (!names.includes(tlState.currentProject)) {
+      names.unshift(tlState.currentProject);
+    }
+    select.innerHTML = '';
+    names.forEach(name => {
+      const info = projects.find(p => p.name === name);
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = info ? `${name} (${info.photo_count} photos)` : `${name} (nouveau)`;
+      if (name === tlState.currentProject) opt.selected = true;
+      select.appendChild(opt);
+    });
+  } catch (err) {
+    console.error('Failed to list timelapse projects:', err);
+  }
+}
+
+async function createTimelapseProject() {
+  const input = document.getElementById('tl-new-project-name');
+  const raw = (input?.value || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!raw) return;
+  tlState.currentProject = raw;
+  if (input) input.value = '';
+  await loadTimelapseProject(raw);
+  await refreshTimelapseProjectsList();
+}
+
+async function loadTimelapseProject(projectName) {
+  if (!projectName) return;
+  tlState.currentProject = projectName;
+  try {
+    const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(projectName)}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    tlState.photos = data.photos || [];
+    tlState.music = data.music || null;
+    tlState.manifest = data.manifest || null;
+    tlState.outputFile = data.output_file || null;
+    renderTimelapsePhotos();
+    renderTimelapseMusic();
+    renderTimelapseClips();
+    renderTimelapseFinalVideo();
+  } catch (err) {
+    console.error('Failed to load timelapse project:', err);
+  }
+}
+
+function renderTimelapsePhotos() {
+  const grid = document.getElementById('tl-photo-grid');
+  const countEl = document.getElementById('tl-photo-count');
+  if (countEl) countEl.textContent = String(tlState.photos.length);
+  if (!grid) return;
+
+  if (!tlState.photos.length) {
+    grid.innerHTML = '<div class="tl-empty">Aucune photo dans ce projet. Ajoutez vos photos ci-dessus.</div>';
+    return;
+  }
+
+  grid.innerHTML = '';
+  tlState.photos.forEach((photo, idx) => {
+    const card = document.createElement('div');
+    const isGrouped = idx > 0 && Boolean(photo.group_with_prev);
+    card.className = 'tl-photo-card' + (isGrouped ? ' tl-grouped' : '');
+
+    const imgUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(photo.filename)}`;
+    const yearMatch = photo.filename.match(/(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)/);
+    const placeholderLabel = yearMatch ? yearMatch[1] : 'Année / légende';
+
+    const linkBtn = idx > 0
+      ? `<button type="button" class="tl-btn-link ${isGrouped ? 'active' : ''}" title="${isGrouped ? 'Liée au même clip que la précédente (cliquer pour séparer)' : 'Utiliser dans le MÊME clip que la photo précédente (début → fin)'}" onclick="toggleTimelapsePhotoGroup(${idx})">🔗</button>`
+      : '';
+
+    card.innerHTML = `
+      <div class="tl-photo-thumb-wrap">
+        <span class="tl-photo-index">#${idx + 1}${isGrouped ? ' 🔗 même clip' : ''}</span>
+        <img src="${imgUrl}" alt="${photo.filename}" loading="lazy">
+        <div class="tl-photo-controls">
+          ${linkBtn}
+          <button type="button" title="Déplacer avant" ${idx === 0 ? 'disabled' : ''} onclick="moveTimelapsePhoto(${idx}, -1)">◀</button>
+          <button type="button" title="Déplacer après" ${idx === tlState.photos.length - 1 ? 'disabled' : ''} onclick="moveTimelapsePhoto(${idx}, 1)">▶</button>
+          <button type="button" class="tl-btn-del" title="Supprimer" onclick="deleteTimelapsePhoto('${encodeURIComponent(photo.filename)}')">✕</button>
+        </div>
+      </div>
+      <div class="tl-photo-meta">
+        <div class="tl-photo-name" title="${photo.filename}">${photo.filename}</div>
+        <input type="text" class="tl-photo-label-input" value="${(photo.label || '').replace(/"/g, '&quot;')}" placeholder="${placeholderLabel}" onchange="updateTimelapsePhotoLabel(${idx}, this.value)">
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+async function toggleTimelapsePhotoGroup(idx) {
+  if (idx <= 0 || !tlState.photos[idx]) return;
+  tlState.photos[idx].group_with_prev = !Boolean(tlState.photos[idx].group_with_prev);
+  renderTimelapsePhotos();
+  await saveTimelapseOrder(true);
+}
+
+function updateTimelapsePhotoLabel(idx, value) {
+  if (tlState.photos[idx]) {
+    tlState.photos[idx].label = value.trim();
+  }
+}
+
+async function moveTimelapsePhoto(idx, delta) {
+  const target = idx + delta;
+  if (target < 0 || target >= tlState.photos.length) return;
+  const [item] = tlState.photos.splice(idx, 1);
+  tlState.photos.splice(target, 0, item);
+  renderTimelapsePhotos();
+  await saveTimelapseOrder(true);
+}
+
+async function sortTimelapsePhotosByName() {
+  const stemOf = (name) => name.replace(/\.[^.]+$/, '');
+  tlState.photos.sort((a, b) =>
+    stemOf(a.filename).localeCompare(stemOf(b.filename), undefined, { numeric: true, sensitivity: 'base' })
+    || a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' })
+  );
+  if (tlState.photos.length) tlState.photos[0].group_with_prev = false;
+  renderTimelapsePhotos();
+  await saveTimelapseOrder(false);
+}
+
+async function saveTimelapseOrder(silent = false) {
+  try {
+    const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ photos: tlState.photos }),
+    });
+    if (res.ok && !silent && typeof showToast === 'function') {
+      showToast(`Ordre sauvegardé (${tlState.photos.length} photos)`, 'success');
+    }
+  } catch (err) {
+    console.error('Failed to save timelapse order:', err);
+  }
+}
+
+async function handleTimelapsePhotosUpload(fileList) {
+  if (!fileList || !fileList.length) return;
+  const files = Array.from(fileList);
+  const statusEl = document.getElementById('tl-upload-status');
+  const chunkSize = 10;
+  let uploaded = 0;
+
+  try {
+    for (let i = 0; i < files.length; i += chunkSize) {
+      const batch = files.slice(i, i + chunkSize);
+      const fd = new FormData();
+      batch.forEach(f => fd.append('files', f, f.name));
+      if (statusEl) statusEl.textContent = `Upload en cours : ${uploaded}/${files.length} photos...`;
+      const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photos`, {
+        method: 'POST',
+        body: fd,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      uploaded += batch.length;
+    }
+    if (statusEl) statusEl.textContent = `✅ ${uploaded} photo(s) ajoutée(s) !`;
+    const input = document.getElementById('tl-photo-input');
+    if (input) input.value = '';
+    await loadTimelapseProject(tlState.currentProject);
+    await refreshTimelapseProjectsList();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `❌ Erreur upload : ${err.message}`;
+  }
+}
+
+async function deleteTimelapsePhoto(encodedFilename) {
+  const filename = decodeURIComponent(encodedFilename);
+  try {
+    await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photos/${encodeURIComponent(filename)}`, {
+      method: 'DELETE',
+    });
+    tlState.photos = tlState.photos.filter(p => p.filename !== filename);
+    await saveTimelapseOrder(true);
+    renderTimelapsePhotos();
+    await refreshTimelapseProjectsList();
+  } catch (err) {
+    console.error('Failed to delete timelapse photo:', err);
+  }
+}
+
+function renderTimelapseMusic() {
+  const nameEl = document.getElementById('tl-music-name');
+  const delBtn = document.getElementById('tl-btn-del-music');
+  if (nameEl) nameEl.textContent = tlState.music ? tlState.music : 'Aucune musique';
+  if (delBtn) delBtn.style.display = tlState.music ? 'inline-flex' : 'none';
+}
+
+async function handleTimelapseMusicUpload(fileList) {
+  if (!fileList || !fileList.length) return;
+  const fd = new FormData();
+  fd.append('file', fileList[0], fileList[0].name);
+  try {
+    const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/music`, {
+      method: 'POST',
+      body: fd,
+    });
+    if (res.ok) {
+      const data = await res.json();
+      tlState.music = data.music;
+      renderTimelapseMusic();
+      if (typeof showToast === 'function') showToast('Musique ajoutée au projet', 'success');
+    }
+  } catch (err) {
+    console.error('Failed to upload music:', err);
+  }
+}
+
+async function deleteTimelapseMusic() {
+  try {
+    await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/music`, { method: 'DELETE' });
+    tlState.music = null;
+    renderTimelapseMusic();
+  } catch (err) {
+    console.error('Failed to delete music:', err);
+  }
+}
+
+function renderTimelapseFinalVideo() {
+  const box = document.getElementById('tl-final-video-box');
+  const video = document.getElementById('tl-final-video');
+  const dl = document.getElementById('tl-download-link');
+  if (!box || !video) return;
+
+  if (tlState.outputFile) {
+    const url = `/api/media/${encodeURIComponent(tlState.outputFile)}?t=${Date.now()}`;
+    box.style.display = 'block';
+    video.src = url;
+    if (dl) {
+      dl.href = `/api/media/${encodeURIComponent(tlState.outputFile)}`;
+      dl.download = tlState.outputFile;
+    }
+  } else {
+    box.style.display = 'none';
+  }
+}
+
+function renderTimelapseClips() {
+  const section = document.getElementById('tl-clips-section');
+  const grid = document.getElementById('tl-clips-grid');
+  const countEl = document.getElementById('tl-clips-count');
+  if (!section || !grid) return;
+
+  const clips = tlState.manifest?.clips || [];
+  const readyClips = clips.filter(c => c.ready);
+  if (!clips.length) {
+    section.style.display = 'none';
+    return;
+  }
+
+  section.style.display = 'block';
+  if (countEl) countEl.textContent = `${readyClips.length}/${clips.length}`;
+
+  grid.innerHTML = '';
+  clips.forEach(c => {
+    const card = document.createElement('div');
+    card.className = 'tl-clip-card';
+    const clipUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/clip/${encodeURIComponent(c.filename)}?t=${Date.now()}`;
+    const label = c.to_photo ? `${c.from_photo} → ${c.to_photo}` : c.from_photo;
+    card.innerHTML = `
+      <div class="tl-clip-header">
+        <span class="tl-clip-badge">Clip #${c.index}</span>
+        <button type="button" class="btn-secondary btn-sm" onclick="regenerateSingleTimelapseClip(${c.index})" title="Régénérer ce clip avec un nouveau seed">🔄 Régénérer</button>
+      </div>
+      ${c.ready
+        ? `<video src="${clipUrl}" controls muted loop playsinline class="tl-clip-video"></video>`
+        : `<div class="tl-clip-pending">En attente...</div>`}
+      <div class="tl-clip-label" title="${label}">${label}</div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+function buildTimelapsePayload(opts = {}) {
+  const resVal = (document.getElementById('tl-resolution')?.value || '1024x576').split('x');
+  return {
+    project: tlState.currentProject,
+    mode: opts.modeOverride || (document.getElementById('tl-mode')?.value || 'transition'),
+    fit_mode: document.getElementById('tl-fit-mode')?.value || 'blur_pad',
+    width: parseInt(resVal[0], 10) || 1024,
+    height: parseInt(resVal[1], 10) || 576,
+    fps: 24,
+    clip_seconds: parseFloat(document.getElementById('tl-clip-seconds')?.value || '2.0'),
+    steps: parseInt(document.getElementById('tl-steps')?.value || '28', 10),
+    prompt: document.getElementById('tl-prompt')?.value || '',
+    title: document.getElementById('tl-title')?.value || '',
+    subtitle: document.getElementById('tl-subtitle')?.value || '',
+    end_title: document.getElementById('tl-end-title')?.value || '',
+    end_subtitle: document.getElementById('tl-end-subtitle')?.value || '',
+    show_year: Boolean(document.getElementById('tl-show-year')?.checked),
+    upscale_1080p: Boolean(document.getElementById('tl-upscale-1080p')?.checked),
+    regen_clips: opts.regenClips || '',
+    assemble_only: Boolean(opts.assembleOnly),
+  };
+}
+
+async function startTimelapseJob(opts = {}) {
+  if (!tlState.photos.length) {
+    if (typeof showToast === 'function') showToast('Ajoutez au moins 2 photos avant de lancer.', 'error');
+    return;
+  }
+  await saveTimelapseOrder(true);
+  const payload = buildTimelapsePayload(opts);
+
+  const progressBox = document.getElementById('tl-progress-box');
+  const progressText = document.getElementById('tl-progress-text');
+  const progressFill = document.getElementById('tl-progress-fill');
+  if (progressBox) progressBox.style.display = 'block';
+  if (progressText) progressText.textContent = 'Lancement du moteur Timelapse...';
+  if (progressFill) progressFill.style.width = '5%';
+
+  try {
+    const res = await fetch('/api/timelapse/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    tlState.activeJobId = data.id;
+    if (typeof showToast === 'function') showToast('Génération Timelapse lancée ! Suivez la progression ici ou dans Queue & Jobs.', 'success');
+    pollTimelapseProgress();
+  } catch (err) {
+    if (progressText) progressText.textContent = `❌ Erreur : ${err.message}`;
+  }
+}
+
+async function regenerateSingleTimelapseClip(clipIndex) {
+  await startTimelapseJob({ regenClips: String(clipIndex), assembleOnly: false });
+}
+
+function pollTimelapseProgress() {
+  if (tlState.pollTimer) clearInterval(tlState.pollTimer);
+  tlState.pollTimer = setInterval(async () => {
+    if (!tlState.activeJobId) {
+      clearInterval(tlState.pollTimer);
+      return;
+    }
+    try {
+      const res = await fetch('/api/jobs');
+      const jobs = await res.json();
+      const job = jobs.find(j => j.id === tlState.activeJobId);
+      if (!job) return;
+
+      const progressText = document.getElementById('tl-progress-text');
+      const progressFill = document.getElementById('tl-progress-fill');
+      const stage = job.stage_info || job.status;
+      if (progressText) progressText.textContent = `${stage} (${job.elapsed_seconds}s)`;
+
+      const match = stage.match(/\[PROGRESS\]\s*(\d+)\/(\d+)/);
+      if (match && progressFill) {
+        const pct = Math.max(5, Math.min(98, Math.round((parseInt(match[1], 10) / Math.max(1, parseInt(match[2], 10))) * 100)));
+        progressFill.style.width = `${pct}%`;
+      }
+
+      if (job.status === 'COMPLETED') {
+        if (progressFill) progressFill.style.width = '100%';
+        clearInterval(tlState.pollTimer);
+        tlState.activeJobId = null;
+        await loadTimelapseProject(tlState.currentProject);
+        if (typeof loadMedia === 'function') loadMedia();
+      } else if (job.status === 'FAILED') {
+        if (progressText) progressText.textContent = `❌ Échec — consultez l'onglet Queue & Jobs pour le détail.`;
+        clearInterval(tlState.pollTimer);
+        tlState.activeJobId = null;
+      }
+    } catch (err) {
+      console.error('Poll timelapse failed:', err);
+    }
+  }, 2500);
+}
+
+window.initTimelapseTab = initTimelapseTab;
+window.createTimelapseProject = createTimelapseProject;
+window.loadTimelapseProject = loadTimelapseProject;
+window.handleTimelapsePhotosUpload = handleTimelapsePhotosUpload;
+window.deleteTimelapsePhoto = deleteTimelapsePhoto;
+window.moveTimelapsePhoto = moveTimelapsePhoto;
+window.toggleTimelapsePhotoGroup = toggleTimelapsePhotoGroup;
+window.sortTimelapsePhotosByName = sortTimelapsePhotosByName;
+window.saveTimelapseOrder = saveTimelapseOrder;
+window.updateTimelapsePhotoLabel = updateTimelapsePhotoLabel;
+window.handleTimelapseMusicUpload = handleTimelapseMusicUpload;
+window.deleteTimelapseMusic = deleteTimelapseMusic;
+window.startTimelapseJob = startTimelapseJob;
+window.regenerateSingleTimelapseClip = regenerateSingleTimelapseClip;
