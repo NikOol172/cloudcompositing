@@ -3055,7 +3055,7 @@ audio {
 }
 .tl-photo-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
   gap: 10px;
   max-height: 620px;
   overflow-y: auto;
@@ -3137,13 +3137,58 @@ audio {
   text-overflow: ellipsis;
 }
 .tl-photo-label-input {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border-color);
   border-radius: 5px;
   color: var(--text-main);
   font-size: 0.78rem;
   padding: 3px 6px;
+}
+.tl-photo-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tl-btn-gen-clip {
+  flex-shrink: 0;
+  background: rgba(139, 92, 246, 0.25);
+  border: 1px solid rgba(139, 92, 246, 0.55);
+  color: var(--text-main);
+  border-radius: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 3px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tl-btn-gen-clip:hover {
+  background: var(--accent-primary);
+  color: #fff;
+}
+.tl-clip-linked-note {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--accent-cyan);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tl-photo-prompt-input {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  color: var(--text-main);
+  font-size: 0.74rem;
+  padding: 4px 6px;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.3;
+}
+.tl-photo-prompt-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
 }
 .tl-checkbox-row {
   display: flex;

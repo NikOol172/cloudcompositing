@@ -350,8 +350,15 @@ def snap_ltx_length(seconds: float, fps: int) -> int:
     return 8 * k + 1
 
 
-def snap_dim(val: int) -> int:
-    return max(256, (int(val) // 32) * 32)
+def snap_wan_length(seconds: float, fps: int) -> int:
+    """Wan 2.2 requires length = 4*k + 1 frames (minimum 17; e.g. at 16fps: 2s->33, 3s->49, 5s->81)."""
+    raw = max(17, int(round(seconds * fps)))
+    k = max(4, int(round((raw - 1) / 4.0)))
+    return 4 * k + 1
+
+
+def snap_dim(val: int, multiple: int = 32) -> int:
+    return max(256, (int(val) // multiple) * multiple)
 
 
 def get_video_duration(path: Path) -> float:
@@ -751,12 +758,15 @@ def main():
     parser.add_argument("--fit-mode", choices=["blur_pad", "smart_crop", "pad_black"], default="blur_pad",
                         help="How to adapt mixed portrait/landscape photos to the target aspect ratio")
     parser.add_argument("--sort", choices=["natural", "exif"], default="natural", help="Default photo sorting when order.json is absent")
-    parser.add_argument("--width", type=int, default=1024, help="Generation width (multiple of 32, default 1024 for 16:9)")
-    parser.add_argument("--height", type=int, default=576, help="Generation height (multiple of 32, default 576 for 16:9)")
-    parser.add_argument("--fps", type=int, default=24, help="Frame rate (default 24)")
-    parser.add_argument("--clip-seconds", type=float, default=2.0, help="Duration of each transition/clip in seconds (default 2.0)")
+    parser.add_argument("--engine", choices=["wan22", "ltx"], default="wan22",
+                        help="AI video engine: wan22 (Wan 2.2 14B FP8 + LightX2V 4-step LoRA, default) or ltx (LTX-Video 2B)")
+    parser.add_argument("--width", type=int, default=832, help="Generation width (multiple of 16 for wan22 / 32 for ltx, default 832)")
+    parser.add_argument("--height", type=int, default=480, help="Generation height (multiple of 16 for wan22 / 32 for ltx, default 480)")
+    parser.add_argument("--fps", type=int, default=None, help="Frame rate (default: 16 for wan22, 24 for ltx)")
+    parser.add_argument("--clip-seconds", type=float, default=3.0, help="Duration of each transition/clip in seconds (default 3.0)")
     parser.add_argument("--crossfade", type=float, default=0.45, help="Crossfade seconds for animate/kenburns modes")
-    parser.add_argument("--steps", type=int, default=28, help="LTX-Video diffusion steps (default 28)")
+    parser.add_argument("--steps", type=int, default=None, help="Diffusion steps (default: 4 for wan22 LightX2V, 28 for ltx)")
+    parser.add_argument("--allow-high-steps", action="store_true", help="Allow steps > 12 with wan22 LightX2V 4-step LoRA")
     parser.add_argument("--seed", type=int, default=42, help="Base random seed (incremented per clip)")
     parser.add_argument("--prompt", type=str, default="", help="Global positive prompt for AI video transitions")
     parser.add_argument("--music", type=str, default="", help="Optional background music file (mp3/wav/m4a)")
@@ -770,6 +780,7 @@ def main():
     parser.add_argument("--regen-clips", type=str, default="", help="Comma-separated 1-based clip indices to regenerate (e.g. 3,12 or 5-8)")
     parser.add_argument("--force", action="store_true", help="Regenerate all clips even if already cached")
     parser.add_argument("--assemble-only", action="store_true", help="Skip clip generation and re-assemble existing clips")
+    parser.add_argument("--no-assemble", action="store_true", help="Generate clip(s) only without running final FFmpeg assembly")
     args = parser.parse_args()
 
     photos_dir = Path(args.photos_dir)
@@ -781,9 +792,24 @@ def main():
     prepared_dir.mkdir(parents=True, exist_ok=True)
     clips_dir.mkdir(parents=True, exist_ok=True)
 
-    width = snap_dim(args.width)
-    height = snap_dim(args.height)
-    ltx_length = snap_ltx_length(args.clip_seconds, args.fps)
+    if args.engine == "wan22":
+        fps = 16 if (args.fps is None or args.fps == 24) else args.fps
+        if args.steps is None:
+            steps = 4
+        elif args.steps > 12 and not args.allow_high_steps:
+            print(f"[WARN] Clamping steps {args.steps} -> 4 for wan22 LightX2V 4-step LoRA (pass --allow-high-steps to override).", flush=True)
+            steps = 4
+        else:
+            steps = args.steps
+        width = snap_dim(args.width, 16)
+        height = snap_dim(args.height, 16)
+        clip_length = snap_wan_length(args.clip_seconds, fps)
+    else:
+        fps = args.fps if args.fps is not None else 24
+        steps = args.steps if args.steps is not None else 28
+        width = snap_dim(args.width, 32)
+        height = snap_dim(args.height, 32)
+        clip_length = snap_ltx_length(args.clip_seconds, fps)
 
     photos = discover_photos(photos_dir, work_dir, sort_mode=args.sort)
     if len(photos) < 2 and args.mode == "transition":
@@ -798,8 +824,9 @@ def main():
     )
 
     print(f"=== CloudCompositing Photo Timelapse ===", flush=True)
+    print(f"Engine     : {args.engine} | steps={steps}", flush=True)
     print(f"Photos     : {len(photos)} ({photos_dir})", flush=True)
-    print(f"Mode       : {args.mode} | {width}x{height} @ {args.fps}fps (LTX frames={ltx_length})", flush=True)
+    print(f"Mode       : {args.mode} | {width}x{height} @ {fps}fps (frames={clip_length})", flush=True)
     print(f"Fit Mode   : {args.fit_mode} | Upscale 1080p: {not args.no_upscale}", flush=True)
 
     # 1. Prepare all photos cleanly to WxH PNG
@@ -820,8 +847,12 @@ def main():
     # 2. Build clip plan
     regen_set = parse_regen_indices(args.regen_clips)
     script_dir = Path(__file__).resolve().parent
-    workflow_transition = script_dir / "comfy_workflows" / "ltx_transition.json"
-    workflow_animate = script_dir / "comfy_workflows" / "ltx_i2v.json"
+    if args.engine == "wan22":
+        workflow_transition = script_dir / "comfy_workflows" / "wan22_flf2v.json"
+        workflow_animate = script_dir / "comfy_workflows" / "wan22_i2v.json"
+    else:
+        workflow_transition = script_dir / "comfy_workflows" / "ltx_transition.json"
+        workflow_animate = script_dir / "comfy_workflows" / "ltx_i2v.json"
 
     clip_plan = []
     if args.mode == "transition":
@@ -872,8 +903,11 @@ def main():
                 for k in range(len(grp) - 1):
                     ia, ib = grp[k], grp[k + 1]
                     clip_num += 1
-                    clip_prompt = photos[ia].get("prompt", "").strip() or (
-                        args.prompt.strip() or DEFAULT_TRANSITION_PROMPT
+                    clip_prompt = (
+                        photos[ia].get("prompt", "").strip()
+                        or photos[ib].get("prompt", "").strip()
+                        or args.prompt.strip()
+                        or DEFAULT_TRANSITION_PROMPT
                     )
                     clip_plan.append({
                         "index": clip_num,
@@ -912,6 +946,7 @@ def main():
         try:
             prev_data = json.loads(manifest_path.read_text(encoding="utf-8"))
             prev_meta = {
+                "engine": prev_data.get("engine"),
                 "mode": prev_data.get("mode"),
                 "width": prev_data.get("width"),
                 "height": prev_data.get("height"),
@@ -923,7 +958,8 @@ def main():
             pass
 
     same_settings = (
-        prev_meta.get("mode") == args.mode
+        prev_meta.get("engine") == args.engine
+        and prev_meta.get("mode") == args.mode
         and prev_meta.get("width") == width
         and prev_meta.get("height") == height
         and abs(float(prev_meta.get("clip_seconds") or 0) - float(args.clip_seconds)) < 0.01
@@ -947,10 +983,12 @@ def main():
 
     def save_manifest(final_out: Optional[str] = None):
         data = {
+            "engine": args.engine,
             "mode": args.mode,
             "width": width,
             "height": height,
-            "fps": args.fps,
+            "fps": fps,
+            "steps": steps,
             "clip_seconds": args.clip_seconds,
             "photo_count": len(photos),
             "clip_count": total_clips,
@@ -989,11 +1027,11 @@ def main():
             clip_kind = c.get("kind", args.mode)
             if clip_kind == "kenburns_pair" and c["end_img"] is not None:
                 generate_kenburns_pair_clip(
-                    c["start_img"], c["end_img"], out_clip, width, height, args.fps, args.clip_seconds, idx
+                    c["start_img"], c["end_img"], out_clip, width, height, fps, args.clip_seconds, idx
                 )
             elif clip_kind == "kenburns":
                 generate_kenburns_clip(
-                    c["start_img"], out_clip, width, height, args.fps, args.clip_seconds, idx
+                    c["start_img"], out_clip, width, height, fps, args.clip_seconds, idx
                 )
             elif clip_kind == "transition":
                 generate_comfy_clip(
@@ -1004,9 +1042,9 @@ def main():
                     c["prompt"],
                     width,
                     height,
-                    ltx_length,
-                    args.fps,
-                    args.steps,
+                    clip_length,
+                    fps,
+                    steps,
                     c["seed"],
                     args.server,
                 )
@@ -1019,9 +1057,9 @@ def main():
                     c["prompt"],
                     width,
                     height,
-                    ltx_length,
-                    args.fps,
-                    args.steps,
+                    clip_length,
+                    fps,
+                    steps,
                     c["seed"],
                     args.server,
                 )
@@ -1029,6 +1067,11 @@ def main():
             dt = time.time() - t0
             print(f"[OK] Clip {idx}/{total_clips} finished in {dt:.1f}s -> {out_clip.name}", flush=True)
             save_manifest()
+
+    if args.no_assemble:
+        save_manifest()
+        print("[DONE] Clip generation complete (--no-assemble).", flush=True)
+        return
 
     # 4. Assemble final video
     ready_clips = [c["file"] for c in clip_plan if c["file"].exists() and c["file"].stat().st_size > 1024]
@@ -1045,7 +1088,7 @@ def main():
         mode=args.mode,
         width=width,
         height=height,
-        fps=args.fps,
+        fps=fps,
         crossfade=args.crossfade,
         upscale_1080p=not args.no_upscale,
         music_path=music_path,

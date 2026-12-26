@@ -144,10 +144,18 @@ def inject_workflow_params(workflow, args):
         if class_type in ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced"):
             if "seed" in inputs:
                 inputs["seed"] = args.seed
-            if "noise_seed" in inputs:
+            if "noise_seed" in inputs and inputs.get("add_noise") != "disable":
                 inputs["noise_seed"] = args.seed
             if args.steps is not None and "steps" in inputs:
                 inputs["steps"] = args.steps
+                if class_type == "KSamplerAdvanced":
+                    start_at = inputs.get("start_at_step", 0)
+                    end_at = inputs.get("end_at_step", 0)
+                    split_step = max(1, args.steps // 2)
+                    if start_at == 0 and 0 < end_at < 1000:
+                        inputs["end_at_step"] = split_step
+                    elif start_at > 0:
+                        inputs["start_at_step"] = split_step
             if args.strength is not None and "denoise" in inputs:
                 inputs["denoise"] = args.strength
             pos_link = inputs.get("positive")
@@ -169,7 +177,7 @@ def inject_workflow_params(workflow, args):
                 inputs["width"] = args.width
             if args.height is not None:
                 inputs["height"] = args.height
-        elif class_type == "LTXVImgToVideo":
+        elif class_type in ("LTXVImgToVideo", "WanImageToVideo", "WanFirstLastFrameToVideo"):
             if args.width is not None:
                 inputs["width"] = args.width
             if args.height is not None:

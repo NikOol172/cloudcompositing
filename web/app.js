@@ -3654,7 +3654,48 @@ function renderTimelapsePhotos() {
     return;
   }
 
+function computeTimelapsePhotoClipMap() {
+  const mode = document.getElementById('tl-mode')?.value || 'smart';
+  const photos = tlState.photos || [];
+  const map = new Array(photos.length).fill(null);
+  if (mode === 'transition') {
+    for (let i = 0; i < photos.length - 1; i++) {
+      map[i] = { clipIndex: i + 1, isPrimary: true };
+    }
+  } else if (mode === 'smart' || mode === 'kenburns') {
+    const groups = [];
+    for (let i = 0; i < photos.length; i++) {
+      if (i > 0 && Boolean(photos[i].group_with_prev) && groups.length) {
+        groups[groups.length - 1].push(i);
+      } else {
+        groups.push([i]);
+      }
+    }
+    let clipNum = 0;
+    groups.forEach(grp => {
+      if (grp.length === 1) {
+        clipNum += 1;
+        map[grp[0]] = { clipIndex: clipNum, isPrimary: true };
+      } else {
+        for (let k = 0; k < grp.length - 1; k++) {
+          clipNum += 1;
+          map[grp[k]] = { clipIndex: clipNum, isPrimary: true };
+          if (!map[grp[k + 1]]) {
+            map[grp[k + 1]] = { clipIndex: clipNum, isPrimary: false };
+          }
+        }
+      }
+    });
+  } else {
+    for (let i = 0; i < photos.length; i++) {
+      map[i] = { clipIndex: i + 1, isPrimary: true };
+    }
+  }
+  return map;
+}
+
   grid.innerHTML = '';
+  const clipMap = computeTimelapsePhotoClipMap();
   tlState.photos.forEach((photo, idx) => {
     const card = document.createElement('div');
     const isGrouped = idx > 0 && Boolean(photo.group_with_prev);
@@ -3663,10 +3704,16 @@ function renderTimelapsePhotos() {
     const imgUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(photo.filename)}`;
     const yearMatch = photo.filename.match(/(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)/);
     const placeholderLabel = yearMatch ? yearMatch[1] : 'Année / légende';
+    const clipInfo = clipMap[idx];
+    const safePrompt = (photo.prompt || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
     const linkBtn = idx > 0
       ? `<button type="button" class="tl-btn-link ${isGrouped ? 'active' : ''}" title="${isGrouped ? 'Liée au même clip que la précédente (cliquer pour séparer)' : 'Utiliser dans le MÊME clip que la photo précédente (début → fin)'}" onclick="toggleTimelapsePhotoGroup(${idx})">🔗</button>`
       : '';
+
+    const genBtn = clipInfo && clipInfo.isPrimary
+      ? `<button type="button" class="tl-btn-gen-clip" title="Générer uniquement le clip #${clipInfo.clipIndex} sans réassembler tout le film" onclick="generateSingleTimelapseClip(${clipInfo.clipIndex})">▶ Clip #${clipInfo.clipIndex}</button>`
+      : (clipInfo ? `<span class="tl-clip-linked-note">→ Clip #${clipInfo.clipIndex}</span>` : '');
 
     card.innerHTML = `
       <div class="tl-photo-thumb-wrap">
@@ -3681,7 +3728,11 @@ function renderTimelapsePhotos() {
       </div>
       <div class="tl-photo-meta">
         <div class="tl-photo-name" title="${photo.filename}">${photo.filename}</div>
-        <input type="text" class="tl-photo-label-input" value="${(photo.label || '').replace(/"/g, '&quot;')}" placeholder="${placeholderLabel}" onchange="updateTimelapsePhotoLabel(${idx}, this.value)">
+        <div class="tl-photo-row">
+          <input type="text" class="tl-photo-label-input" value="${(photo.label || '').replace(/"/g, '&quot;')}" placeholder="${placeholderLabel}" onchange="updateTimelapsePhotoLabel(${idx}, this.value)">
+          ${genBtn}
+        </div>
+        <textarea class="tl-photo-prompt-input" rows="2" placeholder="Prompt vidéo en anglais (optionnel)" onchange="updateTimelapsePhotoPrompt(${idx}, this.value)">${safePrompt}</textarea>
       </div>
     `;
     grid.appendChild(card);
@@ -3699,6 +3750,17 @@ function updateTimelapsePhotoLabel(idx, value) {
   if (tlState.photos[idx]) {
     tlState.photos[idx].label = value.trim();
   }
+}
+
+async function updateTimelapsePhotoPrompt(idx, value) {
+  if (tlState.photos[idx]) {
+    tlState.photos[idx].prompt = value.trim();
+    await saveTimelapseOrder(true);
+  }
+}
+
+async function generateSingleTimelapseClip(clipIndex) {
+  await startTimelapseJob({ regenClips: String(clipIndex), assembleOnly: false, noAssemble: true });
 }
 
 async function moveTimelapsePhoto(idx, delta) {
@@ -3873,17 +3935,36 @@ function renderTimelapseClips() {
   });
 }
 
+function onTimelapseEngineChange() {
+  const engine = document.getElementById('tl-engine')?.value || 'wan22';
+  const resEl = document.getElementById('tl-resolution');
+  const stepsEl = document.getElementById('tl-steps');
+  const durEl = document.getElementById('tl-clip-seconds');
+  if (engine === 'wan22') {
+    if (resEl) resEl.value = '832x480';
+    if (stepsEl) stepsEl.value = '4';
+    if (durEl) durEl.value = '3.0';
+  } else {
+    if (resEl) resEl.value = '768x448';
+    if (stepsEl) stepsEl.value = '28';
+    if (durEl) durEl.value = '2.0';
+  }
+}
+
 function buildTimelapsePayload(opts = {}) {
-  const resVal = (document.getElementById('tl-resolution')?.value || '1024x576').split('x');
+  const engine = document.getElementById('tl-engine')?.value || 'wan22';
+  const defaultRes = engine === 'wan22' ? '832x480' : '768x448';
+  const resVal = (document.getElementById('tl-resolution')?.value || defaultRes).split('x');
   return {
     project: tlState.currentProject,
-    mode: opts.modeOverride || (document.getElementById('tl-mode')?.value || 'transition'),
+    engine,
+    mode: opts.modeOverride || (document.getElementById('tl-mode')?.value || 'smart'),
     fit_mode: document.getElementById('tl-fit-mode')?.value || 'blur_pad',
-    width: parseInt(resVal[0], 10) || 1024,
-    height: parseInt(resVal[1], 10) || 576,
-    fps: 24,
-    clip_seconds: parseFloat(document.getElementById('tl-clip-seconds')?.value || '2.0'),
-    steps: parseInt(document.getElementById('tl-steps')?.value || '28', 10),
+    width: parseInt(resVal[0], 10) || (engine === 'wan22' ? 832 : 768),
+    height: parseInt(resVal[1], 10) || (engine === 'wan22' ? 480 : 448),
+    fps: engine === 'wan22' ? 16 : 24,
+    clip_seconds: parseFloat(document.getElementById('tl-clip-seconds')?.value || (engine === 'wan22' ? '3.0' : '2.0')),
+    steps: parseInt(document.getElementById('tl-steps')?.value || (engine === 'wan22' ? '4' : '28'), 10),
     prompt: document.getElementById('tl-prompt')?.value || '',
     title: document.getElementById('tl-title')?.value || '',
     subtitle: document.getElementById('tl-subtitle')?.value || '',
@@ -3893,6 +3974,7 @@ function buildTimelapsePayload(opts = {}) {
     upscale_1080p: Boolean(document.getElementById('tl-upscale-1080p')?.checked),
     regen_clips: opts.regenClips || '',
     assemble_only: Boolean(opts.assembleOnly),
+    no_assemble: Boolean(opts.noAssemble),
   };
 }
 
@@ -3982,7 +4064,10 @@ window.toggleTimelapsePhotoGroup = toggleTimelapsePhotoGroup;
 window.sortTimelapsePhotosByName = sortTimelapsePhotosByName;
 window.saveTimelapseOrder = saveTimelapseOrder;
 window.updateTimelapsePhotoLabel = updateTimelapsePhotoLabel;
+window.updateTimelapsePhotoPrompt = updateTimelapsePhotoPrompt;
+window.generateSingleTimelapseClip = generateSingleTimelapseClip;
 window.handleTimelapseMusicUpload = handleTimelapseMusicUpload;
 window.deleteTimelapseMusic = deleteTimelapseMusic;
 window.startTimelapseJob = startTimelapseJob;
+window.onTimelapseEngineChange = onTimelapseEngineChange;
 window.regenerateSingleTimelapseClip = regenerateSingleTimelapseClip;

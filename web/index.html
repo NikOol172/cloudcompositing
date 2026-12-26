@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=35">
+  <link rel="stylesheet" href="style.css?v=37">
 </head>
 <body>
   <div class="app-layout">
@@ -166,8 +166,15 @@
 
             <div class="form-row">
               <div class="form-group col">
+                <label for="tl-engine">Moteur IA vidéo</label>
+                <select id="tl-engine" onchange="onTimelapseEngineChange()">
+                  <option value="wan22" selected>🌟 Wan 2.2 14B FP8 (Qualité Cinéma — recommandé)</option>
+                  <option value="ltx">⚡ LTX-Video 2B (Rapide / Brouillon)</option>
+                </select>
+              </div>
+              <div class="form-group col">
                 <label for="tl-mode">Mode de transition</label>
-                <select id="tl-mode">
+                <select id="tl-mode" onchange="renderTimelapsePhotos()">
                   <option value="smart" selected>✨ Scènes intelligentes (Photos liées 🔗 → A→B, photo seule → animée)</option>
                   <option value="transition">🔄 Morphing IA continu entre toutes les photos (A → B)</option>
                   <option value="animate">🎬 Photo vivante IA par photo + fondu enchaîné</option>
@@ -188,7 +195,8 @@
               <div class="form-group col">
                 <label for="tl-resolution">Format vidéo</label>
                 <select id="tl-resolution">
-                  <option value="1024x576" selected>📺 Paysage 16:9 (1024×576 → 1080p TV)</option>
+                  <option value="832x480" selected>📺 Paysage 16:9 Wan 2.2 (832×480 → 1080p TV)</option>
+                  <option value="1024x576">📺 Paysage 16:9 HD (1024×576 → 1080p TV)</option>
                   <option value="576x1024">📱 Vertical 9:16 (576×1024 → 1080×1920)</option>
                   <option value="768x448">⚡ Paysage 16:9 rapide (768×448 → 1080p)</option>
                 </select>
@@ -197,14 +205,14 @@
                 <label for="tl-clip-seconds">Durée par transition (sec)</label>
                 <select id="tl-clip-seconds">
                   <option value="1.5">1.5 s (rapide / dynamique)</option>
-                  <option value="2.0" selected>2.0 s (équilibré — recommandé)</option>
+                  <option value="2.0">2.0 s (équilibré)</option>
                   <option value="2.5">2.5 s (doux)</option>
-                  <option value="3.0">3.0 s (lent / cinématique)</option>
+                  <option value="3.0" selected>3.0 s (recommandé Wan 2.2)</option>
                 </select>
               </div>
               <div class="form-group col">
                 <label for="tl-steps">Qualité IA (steps)</label>
-                <input type="number" id="tl-steps" value="28" min="12" max="50">
+                <input type="number" id="tl-steps" value="4" min="2" max="50">
               </div>
             </div>
 
@@ -1710,6 +1718,6 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=35"></script>
+  <script src="app.js?v=37"></script>
 </body>
 </html>

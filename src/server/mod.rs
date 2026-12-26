@@ -2973,6 +2973,7 @@ struct SaveTimelapseOrderPayload {
 #[derive(Deserialize)]
 struct GenerateTimelapsePayload {
     project: String,
+    engine: Option<String>,
     mode: Option<String>,
     fit_mode: Option<String>,
     width: Option<u32>,
@@ -2992,6 +2993,7 @@ struct GenerateTimelapsePayload {
     regen_clips: Option<String>,
     force: Option<bool>,
     assemble_only: Option<bool>,
+    no_assemble: Option<bool>,
 }
 
 fn sanitize_timelapse_segment(raw: &str) -> Option<String> {
@@ -3348,14 +3350,15 @@ async fn start_timelapse_generation(
         return Err(StatusCode::NOT_FOUND);
     }
 
+    let engine = payload.engine.unwrap_or_else(|| "wan22".to_string());
     let mode = payload.mode.unwrap_or_else(|| "smart".to_string());
     let fit_mode = payload.fit_mode.unwrap_or_else(|| "blur_pad".to_string());
-    let width = payload.width.unwrap_or(1024);
-    let height = payload.height.unwrap_or(576);
-    let fps = payload.fps.unwrap_or(24);
-    let clip_seconds = payload.clip_seconds.unwrap_or(2.0);
+    let width = payload.width.unwrap_or(832);
+    let height = payload.height.unwrap_or(480);
+    let fps = payload.fps.unwrap_or_else(|| if engine == "wan22" { 16 } else { 24 });
+    let clip_seconds = payload.clip_seconds.unwrap_or(3.0);
     let crossfade = payload.crossfade.unwrap_or(0.45);
-    let steps = payload.steps.unwrap_or(28);
+    let steps = payload.steps.unwrap_or_else(|| if engine == "wan22" { 4 } else { 28 });
     let seed = payload.seed.unwrap_or(42);
     let prompt = payload.prompt.unwrap_or_default();
     let title = payload.title.unwrap_or_default();
@@ -3367,6 +3370,7 @@ async fn start_timelapse_generation(
     let regen_clips = payload.regen_clips.unwrap_or_default();
     let force = payload.force.unwrap_or(false);
     let assemble_only = payload.assemble_only.unwrap_or(false);
+    let no_assemble = payload.no_assemble.unwrap_or(false);
 
     let output_filename = format!("timelapse_{}.mp4", project);
     let output_path = state.workspace_dir.join(&output_filename);
@@ -3380,6 +3384,8 @@ async fn start_timelapse_generation(
 
     let action_label = if assemble_only {
         format!("Re-assembling timelapse '{}'...", project)
+    } else if no_assemble && !regen_clips.is_empty() {
+        format!("Generating clip {} for '{}' (no assembly)...", regen_clips, project)
     } else if !regen_clips.is_empty() {
         format!("Regenerating clip(s) {} for '{}'...", regen_clips, project)
     } else {
@@ -3424,6 +3430,7 @@ async fn start_timelapse_generation(
             "--photos-dir", photos_dir.to_str().unwrap_or_default(),
             "--work-dir", project_dir.to_str().unwrap_or_default(),
             "--output", output_path.to_str().unwrap_or_default(),
+            "--engine", &engine,
             "--mode", &mode,
             "--fit-mode", &fit_mode,
             "--width", &width.to_string(),
@@ -3469,6 +3476,9 @@ async fn start_timelapse_generation(
         }
         if assemble_only {
             cmd.arg("--assemble-only");
+        }
+        if no_assemble {
+            cmd.arg("--no-assemble");
         }
 
         cmd.stdout(std::process::Stdio::piped())
