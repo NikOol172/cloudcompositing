@@ -228,6 +228,8 @@ pub async fn start_server(port: u16, open_browser: bool) -> anyhow::Result<()> {
         .route("/api/timelapse/projects/:name/photos/:filename", delete(delete_timelapse_photo))
         .route("/api/timelapse/projects/:name/order", post(save_timelapse_order))
         .route("/api/timelapse/projects/:name/photo/:filename", get(serve_timelapse_photo))
+        .route("/api/timelapse/projects/:name/photo/:filename/edit", post(edit_timelapse_photo))
+        .route("/api/timelapse/projects/:name/photo/:filename/restore", post(restore_timelapse_photo))
         .route("/api/timelapse/projects/:name/music", post(upload_timelapse_music).delete(delete_timelapse_music))
         .route("/api/timelapse/projects/:name/clip/:filename", get(serve_timelapse_clip))
         .route("/api/timelapse/generate", post(start_timelapse_generation))
@@ -2963,6 +2965,10 @@ struct TimelapsePhotoEntry {
     prompt: String,
     #[serde(default)]
     group_with_prev: bool,
+    #[serde(default)]
+    skip_ai: bool,
+    #[serde(default)]
+    exclude_clip: bool,
 }
 
 #[derive(Deserialize)]
@@ -3152,6 +3158,8 @@ async fn get_timelapse_project(
             label: String::new(),
             prompt: String::new(),
             group_with_prev: false,
+            skip_ai: false,
+            exclude_clip: false,
         });
     }
 
@@ -3172,9 +3180,21 @@ async fn get_timelapse_project(
             }
         });
 
+    let originals_dir = project_dir.join("originals");
+    let originals: Vec<String> = std::fs::read_dir(&originals_dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_file())
+                .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
     Ok(Json(serde_json::json!({
         "name": name,
         "photos": ordered,
+        "originals": originals,
         "music": music,
         "manifest": manifest,
         "output_file": output_file,
@@ -3266,6 +3286,96 @@ async fn serve_timelapse_photo(
         response.headers_mut().insert(axum::http::header::CONTENT_TYPE, hdr);
     }
     Ok(response)
+}
+
+async fn edit_timelapse_photo(
+    State(state): State<AppState>,
+    AxumPath((project_name, filename)): AxumPath<(String, String)>,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let safe_file = Path::new(&filename)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_string();
+
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    let target = project_dir.join("photos").join(&safe_file);
+    if !target.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let mut image_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let field_name = field.name().unwrap_or("").to_string();
+        if field_name == "file" || image_bytes.is_none() {
+            let data = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !data.is_empty() {
+                image_bytes = Some(data.to_vec());
+                if field_name == "file" {
+                    break;
+                }
+            }
+        }
+    }
+    let bytes = image_bytes.ok_or(StatusCode::BAD_REQUEST)?;
+
+    // Backup original once before overwriting
+    let originals_dir = project_dir.join("originals");
+    let orig_target = originals_dir.join(&safe_file);
+    if !orig_target.exists() {
+        tokio::fs::create_dir_all(&originals_dir)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tokio::fs::copy(&target, &orig_target)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+
+    tokio::fs::write(&target, bytes)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Invalidate cached prepared frames so next render uses the edited photo
+    let _ = tokio::fs::remove_dir_all(project_dir.join("prepared")).await;
+
+    Ok(Json(serde_json::json!({
+        "status": "saved",
+        "filename": safe_file,
+        "has_original": true,
+    })))
+}
+
+async fn restore_timelapse_photo(
+    State(state): State<AppState>,
+    AxumPath((project_name, filename)): AxumPath<(String, String)>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let name = sanitize_timelapse_segment(&project_name).ok_or(StatusCode::BAD_REQUEST)?;
+    let safe_file = Path::new(&filename)
+        .file_name()
+        .and_then(|f| f.to_str())
+        .ok_or(StatusCode::BAD_REQUEST)?
+        .to_string();
+
+    let project_dir = state.workspace_dir.join("timelapses").join(&name);
+    let orig_target = project_dir.join("originals").join(&safe_file);
+    let target = project_dir.join("photos").join(&safe_file);
+    if !orig_target.exists() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    tokio::fs::copy(&orig_target, &target)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let _ = tokio::fs::remove_file(&orig_target).await;
+    let _ = tokio::fs::remove_dir_all(project_dir.join("prepared")).await;
+
+    Ok(Json(serde_json::json!({
+        "status": "restored",
+        "filename": safe_file,
+        "has_original": false,
+    })))
 }
 
 async fn upload_timelapse_music(

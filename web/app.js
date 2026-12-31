@@ -3557,11 +3557,15 @@ window.startComfyUIServer = startComfyUIServer;
 const tlState = {
   currentProject: 'papa_80_ans',
   photos: [],
+  originals: new Set(),
+  imgCacheBust: Date.now(),
   music: null,
   manifest: null,
   outputFile: null,
   activeJobId: null,
   pollTimer: null,
+  saveTimer: null,
+  saveChain: Promise.resolve(),
   initialized: false,
 };
 
@@ -3631,6 +3635,8 @@ async function loadTimelapseProject(projectName) {
     if (!res.ok) return;
     const data = await res.json();
     tlState.photos = data.photos || [];
+    tlState.originals = new Set(data.originals || []);
+    tlState.imgCacheBust = Date.now();
     tlState.music = data.music || null;
     tlState.manifest = data.manifest || null;
     tlState.outputFile = data.output_file || null;
@@ -3699,17 +3705,29 @@ function computeTimelapsePhotoClipMap() {
   tlState.photos.forEach((photo, idx) => {
     const card = document.createElement('div');
     const isGrouped = idx > 0 && Boolean(photo.group_with_prev);
-    card.className = 'tl-photo-card' + (isGrouped ? ' tl-grouped' : '');
+    const isSkipAi = Boolean(photo.skip_ai);
+    const isExcluded = Boolean(photo.exclude_clip);
+    card.className = 'tl-photo-card'
+      + (isGrouped ? ' tl-grouped' : '')
+      + (isSkipAi ? ' tl-skip-ai' : '')
+      + (isExcluded ? ' tl-excluded' : '');
 
-    const imgUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(photo.filename)}`;
+    const imgUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(photo.filename)}?t=${tlState.imgCacheBust}`;
+    const isEdited = tlState.originals && tlState.originals.has(photo.filename);
     const yearMatch = photo.filename.match(/(?:^|\D)(19\d{2}|20\d{2})(?:\D|$)/);
     const placeholderLabel = yearMatch ? yearMatch[1] : 'Année / légende';
     const clipInfo = clipMap[idx];
     const safePrompt = (photo.prompt || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+    const editBtn = `<button type="button" class="tl-btn-edit ${isEdited ? 'edited' : ''}" title="${isEdited ? 'Photo modifiée (original sauvegardé) — cliquer pour ré-éditer' : 'Recadrer, pivoter ou corriger les couleurs'}" onclick="openTimelapseEditor(${idx})">✏️</button>`;
+
+    const skipAiBtn = `<button type="button" class="tl-btn-skip-ai ${isSkipAi ? 'active' : ''}" title="${isSkipAi ? 'Mode photo fixe (sans IA) actif — cliquer pour réactiver l’IA' : 'Sans IA : utiliser la photo fixe (Ken Burns) au lieu de la vidéo IA'}" onclick="toggleTimelapsePhotoSkipAi(${idx})">📷</button>`;
+
     const linkBtn = idx > 0
       ? `<button type="button" class="tl-btn-link ${isGrouped ? 'active' : ''}" title="${isGrouped ? 'Liée au même clip que la précédente (cliquer pour séparer)' : 'Utiliser dans le MÊME clip que la photo précédente (début → fin)'}" onclick="toggleTimelapsePhotoGroup(${idx})">🔗</button>`
       : '';
+
+    const statusBadge = isExcluded ? ' 🙈 Ignoré' : (isSkipAi ? ' 📷 Sans IA' : '');
 
     const genBtn = clipInfo && clipInfo.isPrimary
       ? `<button type="button" class="tl-btn-gen-clip" title="Générer uniquement le clip #${clipInfo.clipIndex} sans réassembler tout le film" onclick="generateSingleTimelapseClip(${clipInfo.clipIndex})">▶ Clip #${clipInfo.clipIndex}</button>`
@@ -3717,9 +3735,11 @@ function computeTimelapsePhotoClipMap() {
 
     card.innerHTML = `
       <div class="tl-photo-thumb-wrap">
-        <span class="tl-photo-index">#${idx + 1}${isGrouped ? ' 🔗 même clip' : ''}</span>
+        <span class="tl-photo-index">#${idx + 1}${isGrouped ? ' 🔗 même clip' : ''}${isEdited ? ' •' : ''}${statusBadge}</span>
         <img src="${imgUrl}" alt="${photo.filename}" loading="lazy">
         <div class="tl-photo-controls">
+          ${editBtn}
+          ${skipAiBtn}
           ${linkBtn}
           <button type="button" title="Déplacer avant" ${idx === 0 ? 'disabled' : ''} onclick="moveTimelapsePhoto(${idx}, -1)">◀</button>
           <button type="button" title="Déplacer après" ${idx === tlState.photos.length - 1 ? 'disabled' : ''} onclick="moveTimelapsePhoto(${idx}, 1)">▶</button>
@@ -3729,26 +3749,115 @@ function computeTimelapsePhotoClipMap() {
       <div class="tl-photo-meta">
         <div class="tl-photo-name" title="${photo.filename}">${photo.filename}</div>
         <div class="tl-photo-row">
-          <input type="text" class="tl-photo-label-input" value="${(photo.label || '').replace(/"/g, '&quot;')}" placeholder="${placeholderLabel}" onchange="updateTimelapsePhotoLabel(${idx}, this.value)">
+          <input type="text" class="tl-photo-label-input" data-photo-idx="${idx}" value="${(photo.label || '').replace(/"/g, '&quot;')}" placeholder="${placeholderLabel}" oninput="onTimelapsePhotoFieldInput(${idx}, 'label', this.value)" onblur="flushTimelapseOrderSave()" onkeydown="if(event.key==='Enter'){this.blur();}">
           ${genBtn}
         </div>
-        <textarea class="tl-photo-prompt-input" rows="2" placeholder="Prompt vidéo en anglais (optionnel)" onchange="updateTimelapsePhotoPrompt(${idx}, this.value)">${safePrompt}</textarea>
+        <textarea class="tl-photo-prompt-input" data-photo-idx="${idx}" rows="2" placeholder="Prompt vidéo en anglais (optionnel)" oninput="onTimelapsePhotoFieldInput(${idx}, 'prompt', this.value)" onblur="flushTimelapseOrderSave()">${safePrompt}</textarea>
       </div>
     `;
     grid.appendChild(card);
   });
 }
 
+function syncTimelapseInputsFromDOM() {
+  const grid = document.getElementById('tl-photo-grid');
+  if (!grid) return;
+  grid.querySelectorAll('.tl-photo-label-input[data-photo-idx]').forEach(el => {
+    const i = parseInt(el.getAttribute('data-photo-idx'), 10);
+    if (!Number.isNaN(i) && tlState.photos[i]) {
+      tlState.photos[i].label = el.value.trim();
+    }
+  });
+  grid.querySelectorAll('.tl-photo-prompt-input[data-photo-idx]').forEach(el => {
+    const i = parseInt(el.getAttribute('data-photo-idx'), 10);
+    if (!Number.isNaN(i) && tlState.photos[i]) {
+      tlState.photos[i].prompt = el.value.trim();
+    }
+  });
+}
+
+function onTimelapsePhotoFieldInput(idx, field, value) {
+  if (!tlState.photos[idx]) return;
+  tlState.photos[idx][field] = value.trim();
+  if (tlState.saveTimer) clearTimeout(tlState.saveTimer);
+  tlState.saveTimer = setTimeout(() => {
+    tlState.saveTimer = null;
+    saveTimelapseOrder(true);
+  }, 350);
+}
+
+function flushTimelapseOrderSave() {
+  if (tlState.saveTimer) {
+    clearTimeout(tlState.saveTimer);
+    tlState.saveTimer = null;
+  }
+  return saveTimelapseOrder(true);
+}
+
 async function toggleTimelapsePhotoGroup(idx) {
+  syncTimelapseInputsFromDOM();
   if (idx <= 0 || !tlState.photos[idx]) return;
   tlState.photos[idx].group_with_prev = !Boolean(tlState.photos[idx].group_with_prev);
   renderTimelapsePhotos();
+  renderTimelapseClips();
   await saveTimelapseOrder(true);
 }
 
-function updateTimelapsePhotoLabel(idx, value) {
+async function toggleTimelapsePhotoSkipAi(idx) {
+  syncTimelapseInputsFromDOM();
+  if (!tlState.photos[idx]) return;
+  tlState.photos[idx].skip_ai = !Boolean(tlState.photos[idx].skip_ai);
+  renderTimelapsePhotos();
+  renderTimelapseClips();
+  await saveTimelapseOrder(true);
+}
+
+async function toggleTimelapseClipSkipAi(clipIndex, encFrom, encTo) {
+  syncTimelapseInputsFromDOM();
+  const fromName = decodeURIComponent(encFrom);
+  const toName = encTo ? decodeURIComponent(encTo) : '';
+  const targets = tlState.photos.filter(p => p.filename === fromName || (toName && p.filename === toName));
+  if (!targets.length) return;
+  const nextVal = !targets.some(p => Boolean(p.skip_ai));
+  targets.forEach(p => { p.skip_ai = nextVal; });
+  renderTimelapsePhotos();
+  renderTimelapseClips();
+  await saveTimelapseOrder(true);
+  if (nextVal) {
+    if (typeof showToast === 'function') {
+      showToast(`Clip #${clipIndex} basculé en photo fixe (Ken Burns)...`, 'info');
+    }
+    await startTimelapseJob({ regenClips: String(clipIndex), assembleOnly: false, noAssemble: true });
+  } else if (typeof showToast === 'function') {
+    showToast(`IA réactivée pour le clip #${clipIndex}.`, 'info');
+  }
+}
+
+async function toggleTimelapseClipExclude(encFrom, encTo) {
+  syncTimelapseInputsFromDOM();
+  const fromName = decodeURIComponent(encFrom);
+  const toName = encTo ? decodeURIComponent(encTo) : '';
+  const targets = tlState.photos.filter(p => p.filename === fromName || (toName && p.filename === toName));
+  if (!targets.length) return;
+  const nextVal = !targets.some(p => Boolean(p.exclude_clip));
+  targets.forEach(p => { p.exclude_clip = nextVal; });
+  renderTimelapsePhotos();
+  renderTimelapseClips();
+  await saveTimelapseOrder(true);
+  if (typeof showToast === 'function') {
+    showToast(
+      nextVal
+        ? 'Clip ignoré au montage final. Cliquez sur 🎬 Réassembler quand prêt.'
+        : 'Clip réinclus dans le montage final.',
+      'info'
+    );
+  }
+}
+
+async function updateTimelapsePhotoLabel(idx, value) {
   if (tlState.photos[idx]) {
     tlState.photos[idx].label = value.trim();
+    await saveTimelapseOrder(true);
   }
 }
 
@@ -3764,6 +3873,7 @@ async function generateSingleTimelapseClip(clipIndex) {
 }
 
 async function moveTimelapsePhoto(idx, delta) {
+  syncTimelapseInputsFromDOM();
   const target = idx + delta;
   if (target < 0 || target >= tlState.photos.length) return;
   const [item] = tlState.photos.splice(idx, 1);
@@ -3773,6 +3883,7 @@ async function moveTimelapsePhoto(idx, delta) {
 }
 
 async function sortTimelapsePhotosByName() {
+  syncTimelapseInputsFromDOM();
   const stemOf = (name) => name.replace(/\.[^.]+$/, '');
   tlState.photos.sort((a, b) =>
     stemOf(a.filename).localeCompare(stemOf(b.filename), undefined, { numeric: true, sensitivity: 'base' })
@@ -3783,19 +3894,98 @@ async function sortTimelapsePhotosByName() {
   await saveTimelapseOrder(false);
 }
 
-async function saveTimelapseOrder(silent = false) {
-  try {
-    const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/order`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ photos: tlState.photos }),
-    });
-    if (res.ok && !silent && typeof showToast === 'function') {
-      showToast(`Ordre sauvegardé (${tlState.photos.length} photos)`, 'success');
+async function sortTimelapsePhotosByYear() {
+  syncTimelapseInputsFromDOM();
+  if (!tlState.photos.length) return;
+
+  // Group consecutive linked photos so sorting never separates 🔗 pairs
+  const groups = [];
+  for (let i = 0; i < tlState.photos.length; i++) {
+    const p = tlState.photos[i];
+    if (i > 0 && Boolean(p.group_with_prev) && groups.length) {
+      groups[groups.length - 1].push(p);
+    } else {
+      groups.push([p]);
     }
-  } catch (err) {
-    console.error('Failed to save timelapse order:', err);
   }
+
+  const stemOf = (name) => name.replace(/\.[^.]+$/, '');
+  const yearRe = /(?:^|\D)((?:18|19|20)\d{2})(?:\D|$)/;
+  const sortKey = (grp) => {
+    const primary = grp[0];
+    const explicitLabel = grp.map(x => (x.label || '').trim()).find(Boolean) || '';
+    const fnYearMatch = primary.filename.match(yearRe);
+    const effectiveLabel = explicitLabel || (fnYearMatch ? fnYearMatch[1] : '');
+    const ym = effectiveLabel.match(yearRe);
+    if (ym) {
+      return {
+        tier: 0,
+        year: parseInt(ym[1], 10),
+        label: effectiveLabel,
+        stem: stemOf(primary.filename),
+      };
+    }
+    if (effectiveLabel) {
+      return {
+        tier: 1,
+        year: Number.MAX_SAFE_INTEGER,
+        label: effectiveLabel,
+        stem: stemOf(primary.filename),
+      };
+    }
+    return {
+      tier: 2,
+      year: Number.MAX_SAFE_INTEGER,
+      label: '',
+      stem: stemOf(primary.filename),
+    };
+  };
+
+  groups.sort((ga, gb) => {
+    const ka = sortKey(ga);
+    const kb = sortKey(gb);
+    if (ka.tier !== kb.tier) return ka.tier - kb.tier;
+    if (ka.tier === 0 && ka.year !== kb.year) return ka.year - kb.year;
+    if (ka.label !== kb.label) {
+      const lc = ka.label.localeCompare(kb.label, undefined, { numeric: true, sensitivity: 'base' });
+      if (lc !== 0) return lc;
+    }
+    return ka.stem.localeCompare(kb.stem, undefined, { numeric: true, sensitivity: 'base' });
+  });
+
+  tlState.photos = groups.flat();
+  if (tlState.photos.length) tlState.photos[0].group_with_prev = false;
+  renderTimelapsePhotos();
+  await saveTimelapseOrder(false);
+}
+
+async function saveTimelapseOrder(silent = false) {
+  if (tlState.saveTimer) {
+    clearTimeout(tlState.saveTimer);
+    tlState.saveTimer = null;
+  }
+  syncTimelapseInputsFromDOM();
+  const snapshot = JSON.stringify({ photos: tlState.photos });
+  const project = tlState.currentProject;
+  const count = tlState.photos.length;
+
+  const runSave = async () => {
+    try {
+      const res = await fetch(`/api/timelapse/projects/${encodeURIComponent(project)}/order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: snapshot,
+      });
+      if (res.ok && !silent && typeof showToast === 'function') {
+        showToast(`Ordre sauvegardé (${count} photos)`, 'success');
+      }
+    } catch (err) {
+      console.error('Failed to save timelapse order:', err);
+    }
+  };
+
+  tlState.saveChain = (tlState.saveChain || Promise.resolve()).then(runSave, runSave);
+  return tlState.saveChain;
 }
 
 async function handleTimelapsePhotosUpload(fileList) {
@@ -3906,25 +4096,54 @@ function renderTimelapseClips() {
   if (!section || !grid) return;
 
   const clips = tlState.manifest?.clips || [];
-  const readyClips = clips.filter(c => c.ready);
   if (!clips.length) {
     section.style.display = 'none';
     return;
   }
 
+  const getMatchPhotos = (c) =>
+    tlState.photos.filter(p => p.filename === c.from_photo || (c.to_photo && p.filename === c.to_photo));
+
+  let excludedCount = 0;
+  let readyIncludedCount = 0;
+  clips.forEach(c => {
+    const matched = getMatchPhotos(c);
+    const isExcluded = matched.length ? matched.some(p => Boolean(p.exclude_clip)) : Boolean(c.excluded);
+    if (isExcluded) excludedCount++;
+    else if (c.ready) readyIncludedCount++;
+  });
+
   section.style.display = 'block';
-  if (countEl) countEl.textContent = `${readyClips.length}/${clips.length}`;
+  if (countEl) {
+    countEl.textContent = excludedCount > 0
+      ? `${readyIncludedCount}/${clips.length - excludedCount} (${excludedCount} ignoré${excludedCount > 1 ? 's' : ''})`
+      : `${readyIncludedCount}/${clips.length}`;
+  }
 
   grid.innerHTML = '';
   clips.forEach(c => {
+    const matched = getMatchPhotos(c);
+    const isExcluded = matched.length ? matched.some(p => Boolean(p.exclude_clip)) : Boolean(c.excluded);
+    const isSkipAi = matched.length ? matched.some(p => Boolean(p.skip_ai)) : Boolean(c.skip_ai);
     const card = document.createElement('div');
-    card.className = 'tl-clip-card';
+    card.className = 'tl-clip-card'
+      + (isExcluded ? ' tl-clip-excluded' : '')
+      + (isSkipAi ? ' tl-clip-static' : '');
+
     const clipUrl = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/clip/${encodeURIComponent(c.filename)}?t=${Date.now()}`;
     const label = c.to_photo ? `${c.from_photo} → ${c.to_photo}` : c.from_photo;
+    const encFrom = encodeURIComponent(c.from_photo);
+    const encTo = encodeURIComponent(c.to_photo || '');
+    const badgeExtra = isExcluded ? ' • Ignoré' : (isSkipAi ? ' • Photo fixe' : '');
+
     card.innerHTML = `
       <div class="tl-clip-header">
-        <span class="tl-clip-badge">Clip #${c.index}</span>
-        <button type="button" class="btn-secondary btn-sm" onclick="regenerateSingleTimelapseClip(${c.index})" title="Régénérer ce clip avec un nouveau seed">🔄 Régénérer</button>
+        <span class="tl-clip-badge">Clip #${c.index}${badgeExtra}</span>
+        <div class="tl-clip-actions">
+          <button type="button" class="btn-secondary btn-sm tl-clip-btn" onclick="regenerateSingleTimelapseClip(${c.index})" title="Régénérer ce clip avec un nouveau seed">🔄</button>
+          <button type="button" class="btn-secondary btn-sm tl-clip-btn tl-btn-skip-ai ${isSkipAi ? 'active' : ''}" onclick="toggleTimelapseClipSkipAi(${c.index}, '${encFrom}', '${encTo}')" title="${isSkipAi ? 'Mode photo fixe actif — cliquer pour réactiver la vidéo IA' : 'Remplacer la vidéo IA par la photo fixe (Ken Burns)'}">📷</button>
+          <button type="button" class="btn-secondary btn-sm tl-clip-btn tl-btn-exclude ${isExcluded ? 'active' : ''}" onclick="toggleTimelapseClipExclude('${encFrom}', '${encTo}')" title="${isExcluded ? 'Clip ignoré — cliquer pour le réinclure au montage' : 'Ignorer / exclure ce clip du montage final'}">🙈</button>
+        </div>
       </div>
       ${c.ready
         ? `<video src="${clipUrl}" controls muted loop playsinline class="tl-clip-video"></video>`
@@ -4061,13 +4280,650 @@ window.handleTimelapsePhotosUpload = handleTimelapsePhotosUpload;
 window.deleteTimelapsePhoto = deleteTimelapsePhoto;
 window.moveTimelapsePhoto = moveTimelapsePhoto;
 window.toggleTimelapsePhotoGroup = toggleTimelapsePhotoGroup;
+window.toggleTimelapsePhotoSkipAi = toggleTimelapsePhotoSkipAi;
+window.toggleTimelapseClipSkipAi = toggleTimelapseClipSkipAi;
+window.toggleTimelapseClipExclude = toggleTimelapseClipExclude;
 window.sortTimelapsePhotosByName = sortTimelapsePhotosByName;
+window.sortTimelapsePhotosByYear = sortTimelapsePhotosByYear;
 window.saveTimelapseOrder = saveTimelapseOrder;
 window.updateTimelapsePhotoLabel = updateTimelapsePhotoLabel;
 window.updateTimelapsePhotoPrompt = updateTimelapsePhotoPrompt;
+window.onTimelapsePhotoFieldInput = onTimelapsePhotoFieldInput;
+window.flushTimelapseOrderSave = flushTimelapseOrderSave;
 window.generateSingleTimelapseClip = generateSingleTimelapseClip;
 window.handleTimelapseMusicUpload = handleTimelapseMusicUpload;
 window.deleteTimelapseMusic = deleteTimelapseMusic;
 window.startTimelapseJob = startTimelapseJob;
 window.onTimelapseEngineChange = onTimelapseEngineChange;
 window.regenerateSingleTimelapseClip = regenerateSingleTimelapseClip;
+
+// ----------------------------------------------------
+// Timelapse Photo Editor (Crop, Rotate, Color Correct)
+// ----------------------------------------------------
+const tlEditor = {
+  idx: -1,
+  filename: '',
+  img: null,
+  workCanvas: null,
+  rot90: 0,
+  fineAngle: 0,
+  flipH: false,
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+  warmth: 0,
+  sharpness: 0,
+  autoLevels: null,
+  aspectMode: 'free',
+  aspectRatio: null,
+  crop: { x: 0, y: 0, w: 1, h: 1 },
+  drag: null,
+  bound: false,
+  renderQueued: false,
+  previewRect: { x: 0, y: 0, w: 1, h: 1 },
+};
+
+function _tleResetValues() {
+  tlEditor.rot90 = 0;
+  tlEditor.fineAngle = 0;
+  tlEditor.flipH = false;
+  tlEditor.brightness = 0;
+  tlEditor.contrast = 0;
+  tlEditor.saturation = 0;
+  tlEditor.warmth = 0;
+  tlEditor.sharpness = 0;
+  tlEditor.autoLevels = null;
+  tlEditor.aspectMode = 'free';
+  tlEditor.aspectRatio = null;
+  tlEditor.crop = { x: 0, y: 0, w: 1, h: 1 };
+  _tleSyncControlUI();
+}
+
+function _tleSyncControlUI() {
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+  const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+  setVal('tle-slider-fine', tlEditor.fineAngle);
+  setTxt('tle-val-fine', `${Number(tlEditor.fineAngle).toFixed(1)}°`);
+  setVal('tle-slider-brightness', tlEditor.brightness);
+  setTxt('tle-val-brightness', String(tlEditor.brightness));
+  setVal('tle-slider-contrast', tlEditor.contrast);
+  setTxt('tle-val-contrast', String(tlEditor.contrast));
+  setVal('tle-slider-saturation', tlEditor.saturation);
+  setTxt('tle-val-saturation', String(tlEditor.saturation));
+  setVal('tle-slider-warmth', tlEditor.warmth);
+  setTxt('tle-val-warmth', String(tlEditor.warmth));
+  setVal('tle-slider-sharpness', tlEditor.sharpness);
+  setTxt('tle-val-sharpness', String(tlEditor.sharpness));
+
+  const autoBtn = document.getElementById('tle-btn-auto');
+  if (autoBtn) autoBtn.classList.toggle('active', Boolean(tlEditor.autoLevels));
+  const flipBtn = document.getElementById('tle-btn-flip');
+  if (flipBtn) flipBtn.classList.toggle('active', Boolean(tlEditor.flipH));
+  document.querySelectorAll('.tle-aspect-btn[data-aspect]').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-aspect') === tlEditor.aspectMode);
+  });
+}
+
+function _tleBindEvents() {
+  if (tlEditor.bound) return;
+  tlEditor.bound = true;
+  const canvas = document.getElementById('tl-editor-canvas');
+  if (!canvas) return;
+
+  const getPos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) * (canvas.width / Math.max(1, r.width)),
+      y: (e.clientY - r.top) * (canvas.height / Math.max(1, r.height)),
+    };
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!tlEditor.img) return;
+    canvas.setPointerCapture(e.pointerId);
+    const pt = getPos(e);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const cx = tlEditor.crop.x * cw;
+    const cy = tlEditor.crop.y * ch;
+    const cr = (tlEditor.crop.x + tlEditor.crop.w) * cw;
+    const cb = (tlEditor.crop.y + tlEditor.crop.h) * ch;
+    const hit = 16;
+
+    let mode = 'new';
+    if (Math.hypot(pt.x - cx, pt.y - cy) <= hit) mode = 'nw';
+    else if (Math.hypot(pt.x - cr, pt.y - cy) <= hit) mode = 'ne';
+    else if (Math.hypot(pt.x - cx, pt.y - cb) <= hit) mode = 'sw';
+    else if (Math.hypot(pt.x - cr, pt.y - cb) <= hit) mode = 'se';
+    else if (pt.x >= cx && pt.x <= cr && pt.y >= cy && pt.y <= cb) mode = 'move';
+
+    tlEditor.drag = {
+      mode,
+      startPt: pt,
+      startCrop: { ...tlEditor.crop },
+    };
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!tlEditor.img) return;
+    const pt = getPos(e);
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const nx = Math.max(0, Math.min(1, pt.x / Math.max(1, cw)));
+    const ny = Math.max(0, Math.min(1, pt.y / Math.max(1, ch)));
+
+    if (!tlEditor.drag) {
+      const cx = tlEditor.crop.x * cw;
+      const cy = tlEditor.crop.y * ch;
+      const cr = (tlEditor.crop.x + tlEditor.crop.w) * cw;
+      const cb = (tlEditor.crop.y + tlEditor.crop.h) * ch;
+      const hit = 16;
+      if (Math.hypot(pt.x - cx, pt.y - cy) <= hit || Math.hypot(pt.x - cr, pt.y - cb) <= hit) canvas.style.cursor = 'nwse-resize';
+      else if (Math.hypot(pt.x - cr, pt.y - cy) <= hit || Math.hypot(pt.x - cx, pt.y - cb) <= hit) canvas.style.cursor = 'nesw-resize';
+      else if (pt.x >= cx && pt.x <= cr && pt.y >= cy && pt.y <= cb) canvas.style.cursor = 'move';
+      else canvas.style.cursor = 'crosshair';
+      return;
+    }
+
+    const { mode, startPt, startCrop } = tlEditor.drag;
+    const dx = (pt.x - startPt.x) / Math.max(1, cw);
+    const dy = (pt.y - startPt.y) / Math.max(1, ch);
+    const minSize = 0.04;
+    const imgAspect = cw / Math.max(1, ch);
+    const lockNormRatio = tlEditor.aspectRatio ? (tlEditor.aspectRatio / imgAspect) : null;
+
+    if (mode === 'move') {
+      const x = Math.max(0, Math.min(1 - startCrop.w, startCrop.x + dx));
+      const y = Math.max(0, Math.min(1 - startCrop.h, startCrop.y + dy));
+      tlEditor.crop = { x, y, w: startCrop.w, h: startCrop.h };
+    } else if (mode === 'new') {
+      const sx = Math.max(0, Math.min(1, startPt.x / Math.max(1, cw)));
+      const sy = Math.max(0, Math.min(1, startPt.y / Math.max(1, ch)));
+      let x = Math.min(sx, nx);
+      let y = Math.min(sy, ny);
+      let w = Math.max(minSize, Math.abs(nx - sx));
+      let h = Math.max(minSize, Math.abs(ny - sy));
+      if (lockNormRatio) {
+        h = w / lockNormRatio;
+        if (y + h > 1) { h = 1 - y; w = h * lockNormRatio; }
+        if (x + w > 1) { w = 1 - x; h = w / lockNormRatio; }
+      }
+      tlEditor.crop = { x, y, w: Math.min(w, 1 - x), h: Math.min(h, 1 - y) };
+    } else {
+      let x1 = startCrop.x;
+      let y1 = startCrop.y;
+      let x2 = startCrop.x + startCrop.w;
+      let y2 = startCrop.y + startCrop.h;
+
+      if (mode.includes('w')) x1 = Math.max(0, Math.min(x2 - minSize, nx));
+      if (mode.includes('e')) x2 = Math.min(1, Math.max(x1 + minSize, nx));
+      if (mode.includes('n')) y1 = Math.max(0, Math.min(y2 - minSize, ny));
+      if (mode.includes('s')) y2 = Math.min(1, Math.max(y1 + minSize, ny));
+
+      let w = x2 - x1;
+      let h = y2 - y1;
+      if (lockNormRatio) {
+        h = w / lockNormRatio;
+        if (mode.includes('n')) {
+          y1 = y2 - h;
+          if (y1 < 0) { y1 = 0; h = y2; w = h * lockNormRatio; if (mode.includes('w')) x1 = x2 - w; else x2 = x1 + w; }
+        } else {
+          if (y1 + h > 1) { h = 1 - y1; w = h * lockNormRatio; if (mode.includes('w')) x1 = x2 - w; else x2 = x1 + w; }
+        }
+        x1 = Math.max(0, x1);
+        x2 = Math.min(1, x2);
+        y1 = Math.max(0, y1);
+        y2 = Math.min(1, y2);
+        w = x2 - x1;
+        h = y2 - y1;
+      }
+      tlEditor.crop = { x: x1, y: y1, w: Math.max(minSize, w), h: Math.max(minSize, h) };
+    }
+    _tleScheduleRender();
+  });
+
+  const endDrag = () => { tlEditor.drag = null; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  document.addEventListener('keydown', (e) => {
+    const modal = document.getElementById('tl-photo-editor-modal');
+    if (e.key === 'Escape' && modal && modal.classList.contains('active')) {
+      closeTimelapseEditor();
+    }
+  });
+}
+
+function openTimelapseEditor(idx) {
+  const photo = tlState.photos[idx];
+  if (!photo) return;
+  _tleBindEvents();
+
+  tlEditor.idx = idx;
+  tlEditor.filename = photo.filename;
+  tlEditor.img = null;
+  _tleResetValues();
+
+  const modal = document.getElementById('tl-photo-editor-modal');
+  const titleEl = document.getElementById('tle-title');
+  const counterEl = document.getElementById('tle-counter');
+  const prevBtn = document.getElementById('tle-btn-prev');
+  const nextBtn = document.getElementById('tle-btn-next');
+  const restoreBtn = document.getElementById('tle-btn-restore');
+  const statusEl = document.getElementById('tle-status');
+
+  if (titleEl) titleEl.textContent = `✏️ ${photo.filename}`;
+  if (counterEl) counterEl.textContent = `#${idx + 1} / ${tlState.photos.length}`;
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= tlState.photos.length - 1;
+  if (restoreBtn) restoreBtn.style.display = tlState.originals.has(photo.filename) ? 'inline-flex' : 'none';
+  if (statusEl) statusEl.textContent = 'Chargement de la photo...';
+  if (modal) modal.classList.add('active');
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    tlEditor.img = img;
+    if (statusEl) statusEl.textContent = `${img.naturalWidth} × ${img.naturalHeight} px`;
+    renderTimelapseEditorPreview();
+  };
+  img.onerror = () => {
+    if (statusEl) statusEl.textContent = '❌ Impossible de charger cette photo.';
+  };
+  img.src = `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(photo.filename)}?t=${Date.now()}`;
+}
+
+function closeTimelapseEditor(event) {
+  if (event && event.target && event.target.id !== 'tl-photo-editor-modal') return;
+  const modal = document.getElementById('tl-photo-editor-modal');
+  if (modal) modal.classList.remove('active');
+}
+
+function navigateTimelapseEditor(delta) {
+  const target = tlEditor.idx + delta;
+  if (target < 0 || target >= tlState.photos.length) return;
+  openTimelapseEditor(target);
+}
+
+function _tleRenderTransformedToCanvas(targetCanvas, maxDim = null) {
+  const img = tlEditor.img;
+  if (!img) return;
+  const isSwap = (Math.abs(tlEditor.rot90) % 180) === 90;
+  let baseW = isSwap ? img.naturalHeight : img.naturalWidth;
+  let baseH = isSwap ? img.naturalWidth : img.naturalHeight;
+
+  let scale = 1;
+  if (maxDim && Math.max(baseW, baseH) > maxDim) {
+    scale = maxDim / Math.max(baseW, baseH);
+  }
+  const w = Math.max(1, Math.round(baseW * scale));
+  const h = Math.max(1, Math.round(baseH * scale));
+  targetCanvas.width = w;
+  targetCanvas.height = h;
+
+  const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#0d0e14';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+
+  // Subtle auto-zoom when straightening so angled corners don't leave dark triangles
+  const fineRad = (tlEditor.fineAngle * Math.PI) / 180;
+  let fineZoom = 1;
+  if (Math.abs(tlEditor.fineAngle) > 0.05) {
+    const absCos = Math.abs(Math.cos(fineRad));
+    const absSin = Math.abs(Math.sin(fineRad));
+    fineZoom = Math.max(
+      (w * absCos + h * absSin) / w,
+      (w * absSin + h * absCos) / h
+    );
+  }
+  ctx.scale(fineZoom, fineZoom);
+  ctx.rotate(((tlEditor.rot90 + tlEditor.fineAngle) * Math.PI) / 180);
+  if (tlEditor.flipH) ctx.scale(-1, 1);
+
+  const drawW = img.naturalWidth * scale;
+  const drawH = img.naturalHeight * scale;
+  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+
+  _tleApplyColorAdjustments(ctx, w, h);
+}
+
+function _tleApplyColorAdjustments(ctx, w, h) {
+  const { brightness, contrast, saturation, warmth, sharpness, autoLevels } = tlEditor;
+  if (!brightness && !contrast && !saturation && !warmth && !sharpness && !autoLevels) return;
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  const briOffset = brightness * 1.6;
+  const cFactor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+  const satFactor = 1 + saturation / 100;
+  const warmR = warmth * 1.1;
+  const warmB = -warmth * 1.1;
+  const autoBlend = 0.85;
+
+  const clamp = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+
+  for (let i = 0; i < d.length; i += 4) {
+    let r = d[i];
+    let g = d[i + 1];
+    let b = d[i + 2];
+
+    if (autoLevels) {
+      const ar = ((r - autoLevels.rMin) * 255) / Math.max(1, autoLevels.rMax - autoLevels.rMin);
+      const ag = ((g - autoLevels.gMin) * 255) / Math.max(1, autoLevels.gMax - autoLevels.gMin);
+      const ab = ((b - autoLevels.bMin) * 255) / Math.max(1, autoLevels.bMax - autoLevels.bMin);
+      r = r + (clamp(ar) - r) * autoBlend;
+      g = g + (clamp(ag) - g) * autoBlend;
+      b = b + (clamp(ab) - b) * autoBlend;
+    }
+
+    if (brightness) {
+      r += briOffset;
+      g += briOffset;
+      b += briOffset;
+    }
+
+    if (contrast) {
+      r = cFactor * (r - 128) + 128;
+      g = cFactor * (g - 128) + 128;
+      b = cFactor * (b - 128) + 128;
+    }
+
+    if (warmth) {
+      r += warmR;
+      b += warmB;
+    }
+
+    if (saturation) {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = lum + (r - lum) * satFactor;
+      g = lum + (g - lum) * satFactor;
+      b = lum + (b - lum) * satFactor;
+    }
+
+    d[i] = clamp(r);
+    d[i + 1] = clamp(g);
+    d[i + 2] = clamp(b);
+  }
+
+  if (sharpness > 0) {
+    const amount = (sharpness / 100) * 1.1;
+    const src = new Uint8ClampedArray(d);
+    const rowStride = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const idx = y * rowStride + x * 4;
+        for (let c = 0; c < 3; c++) {
+          const center = src[idx + c];
+          const avg =
+            (src[idx - rowStride + c] +
+              src[idx + rowStride + c] +
+              src[idx - 4 + c] +
+              src[idx + 4 + c]) * 0.25;
+          d[idx + c] = clamp(center + (center - avg) * amount);
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function _tleScheduleRender() {
+  if (tlEditor.renderQueued) return;
+  tlEditor.renderQueued = true;
+  requestAnimationFrame(() => {
+    tlEditor.renderQueued = false;
+    renderTimelapseEditorPreview();
+  });
+}
+
+function renderTimelapseEditorPreview() {
+  const canvas = document.getElementById('tl-editor-canvas');
+  if (!canvas || !tlEditor.img) return;
+  if (!tlEditor.workCanvas) tlEditor.workCanvas = document.createElement('canvas');
+
+  _tleRenderTransformedToCanvas(tlEditor.workCanvas, 900);
+  const w = tlEditor.workCanvas.width;
+  const h = tlEditor.workCanvas.height;
+  canvas.width = w;
+  canvas.height = h;
+
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(tlEditor.workCanvas, 0, 0);
+
+  // Draw dimmed overlay outside crop box
+  const cx = tlEditor.crop.x * w;
+  const cy = tlEditor.crop.y * h;
+  const cw = tlEditor.crop.w * w;
+  const ch = tlEditor.crop.h * h;
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+  ctx.beginPath();
+  ctx.rect(0, 0, w, h);
+  ctx.rect(cx, cy, cw, ch);
+  ctx.fill('evenodd');
+
+  // Rule of thirds lines
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cx + cw / 3, cy); ctx.lineTo(cx + cw / 3, cy + ch);
+  ctx.moveTo(cx + (cw * 2) / 3, cy); ctx.lineTo(cx + (cw * 2) / 3, cy + ch);
+  ctx.moveTo(cx, cy + ch / 3); ctx.lineTo(cx + cw, cy + ch / 3);
+  ctx.moveTo(cx, cy + (ch * 2) / 3); ctx.lineTo(cx + cw, cy + (ch * 2) / 3);
+  ctx.stroke();
+
+  // Crop border
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx, cy, cw, ch);
+
+  // Corner handles
+  const hs = 12;
+  ctx.fillStyle = '#06b6d4';
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.5;
+  [[cx, cy], [cx + cw, cy], [cx, cy + ch], [cx + cw, cy + ch]].forEach(([hx, hy]) => {
+    ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+    ctx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+  });
+  ctx.restore();
+}
+
+function rotateTimelapseEditor(deg) {
+  tlEditor.rot90 = (tlEditor.rot90 + deg + 360) % 360;
+  tlEditor.crop = { x: 0, y: 0, w: 1, h: 1 };
+  if (tlEditor.aspectRatio) setTimelapseEditorAspect(tlEditor.aspectMode);
+  else _tleScheduleRender();
+}
+
+function flipTimelapseEditorH() {
+  tlEditor.flipH = !tlEditor.flipH;
+  _tleSyncControlUI();
+  _tleScheduleRender();
+}
+
+function onTimelapseEditorSlider(key, rawValue) {
+  const val = parseFloat(rawValue);
+  tlEditor[key] = Number.isNaN(val) ? 0 : val;
+  _tleSyncControlUI();
+  _tleScheduleRender();
+}
+
+function setTimelapseEditorAspect(mode) {
+  tlEditor.aspectMode = mode;
+  const map = { free: null, '16:9': 16 / 9, '4:3': 4 / 3, '1:1': 1 };
+  tlEditor.aspectRatio = map[mode] ?? null;
+
+  if (tlEditor.aspectRatio && tlEditor.img) {
+    const isSwap = (Math.abs(tlEditor.rot90) % 180) === 90;
+    const iw = isSwap ? tlEditor.img.naturalHeight : tlEditor.img.naturalWidth;
+    const ih = isSwap ? tlEditor.img.naturalWidth : tlEditor.img.naturalHeight;
+    const imgAspect = iw / Math.max(1, ih);
+    let w = 1;
+    let h = imgAspect / tlEditor.aspectRatio;
+    if (h > 1) {
+      h = 1;
+      w = tlEditor.aspectRatio / imgAspect;
+    }
+    tlEditor.crop = { x: (1 - w) / 2, y: (1 - h) / 2, w, h };
+  }
+  _tleSyncControlUI();
+  _tleScheduleRender();
+}
+
+function resetTimelapseEditorCrop() {
+  tlEditor.aspectMode = 'free';
+  tlEditor.aspectRatio = null;
+  tlEditor.crop = { x: 0, y: 0, w: 1, h: 1 };
+  _tleSyncControlUI();
+  _tleScheduleRender();
+}
+
+function applyTimelapseAutoRestore() {
+  if (!tlEditor.img) return;
+  if (tlEditor.autoLevels) {
+    tlEditor.autoLevels = null;
+    _tleSyncControlUI();
+    _tleScheduleRender();
+    return;
+  }
+
+  const sampleCanvas = document.createElement('canvas');
+  const prevAuto = tlEditor.autoLevels;
+  tlEditor.autoLevels = null;
+  _tleRenderTransformedToCanvas(sampleCanvas, 320);
+  const ctx = sampleCanvas.getContext('2d');
+  const d = ctx.getImageData(0, 0, sampleCanvas.width, sampleCanvas.height).data;
+  const histR = new Uint32Array(256);
+  const histG = new Uint32Array(256);
+  const histB = new Uint32Array(256);
+  const total = sampleCanvas.width * sampleCanvas.height;
+
+  for (let i = 0; i < d.length; i += 4) {
+    histR[d[i]]++;
+    histG[d[i + 1]]++;
+    histB[d[i + 2]]++;
+  }
+
+  const pct = (hist, p) => {
+    const target = total * p;
+    let sum = 0;
+    for (let i = 0; i < 256; i++) {
+      sum += hist[i];
+      if (sum >= target) return i;
+    }
+    return 255;
+  };
+
+  tlEditor.autoLevels = prevAuto ? null : {
+    rMin: pct(histR, 0.01), rMax: Math.max(pct(histR, 0.01) + 10, pct(histR, 0.99)),
+    gMin: pct(histG, 0.01), gMax: Math.max(pct(histG, 0.01) + 10, pct(histG, 0.99)),
+    bMin: pct(histB, 0.01), bMax: Math.max(pct(histB, 0.01) + 10, pct(histB, 0.99)),
+  };
+  _tleSyncControlUI();
+  _tleScheduleRender();
+}
+
+function resetTimelapseEditorSettings() {
+  _tleResetValues();
+  _tleScheduleRender();
+}
+
+async function saveTimelapseEditorPhoto(advanceNext = false) {
+  if (!tlEditor.img || !tlEditor.filename) return;
+  const statusEl = document.getElementById('tle-status');
+  const saveBtn = document.getElementById('tle-btn-save');
+  const saveNextBtn = document.getElementById('tle-btn-save-next');
+  if (saveBtn) saveBtn.disabled = true;
+  if (saveNextBtn) saveNextBtn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Sauvegarde en pleine résolution...';
+
+  try {
+    const fullCanvas = document.createElement('canvas');
+    _tleRenderTransformedToCanvas(fullCanvas, null);
+
+    const sx = Math.round(tlEditor.crop.x * fullCanvas.width);
+    const sy = Math.round(tlEditor.crop.y * fullCanvas.height);
+    const sw = Math.max(16, Math.round(tlEditor.crop.w * fullCanvas.width));
+    const sh = Math.max(16, Math.round(tlEditor.crop.h * fullCanvas.height));
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = sw;
+    outCanvas.height = sh;
+    outCanvas.getContext('2d').drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    const isPng = tlEditor.filename.toLowerCase().endsWith('.png');
+    const mime = isPng ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise((resolve) => outCanvas.toBlob(resolve, mime, isPng ? undefined : 0.95));
+    if (!blob) throw new Error('Échec de l’export image.');
+
+    const fd = new FormData();
+    fd.append('file', blob, tlEditor.filename);
+
+    const res = await fetch(
+      `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(tlEditor.filename)}/edit`,
+      { method: 'POST', body: fd }
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    tlState.originals.add(tlEditor.filename);
+    tlState.imgCacheBust = Date.now();
+    renderTimelapsePhotos();
+    if (typeof showToast === 'function') {
+      showToast(`Photo ${tlEditor.filename} sauvegardée (${sw}×${sh})`, 'success');
+    }
+
+    if (advanceNext && tlEditor.idx < tlState.photos.length - 1) {
+      openTimelapseEditor(tlEditor.idx + 1);
+    } else {
+      closeTimelapseEditor();
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `❌ Erreur : ${err.message}`;
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+    if (saveNextBtn) saveNextBtn.disabled = false;
+  }
+}
+
+async function restoreTimelapseEditorOriginal() {
+  if (!tlEditor.filename) return;
+  const statusEl = document.getElementById('tle-status');
+  if (statusEl) statusEl.textContent = 'Restauration de l’original...';
+  try {
+    const res = await fetch(
+      `/api/timelapse/projects/${encodeURIComponent(tlState.currentProject)}/photo/${encodeURIComponent(tlEditor.filename)}/restore`,
+      { method: 'POST' }
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    tlState.originals.delete(tlEditor.filename);
+    tlState.imgCacheBust = Date.now();
+    renderTimelapsePhotos();
+    openTimelapseEditor(tlEditor.idx);
+    if (typeof showToast === 'function') {
+      showToast(`Original restauré pour ${tlEditor.filename}`, 'success');
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `❌ Erreur : ${err.message}`;
+  }
+}
+
+window.openTimelapseEditor = openTimelapseEditor;
+window.closeTimelapseEditor = closeTimelapseEditor;
+window.navigateTimelapseEditor = navigateTimelapseEditor;
+window.rotateTimelapseEditor = rotateTimelapseEditor;
+window.flipTimelapseEditorH = flipTimelapseEditorH;
+window.onTimelapseEditorSlider = onTimelapseEditorSlider;
+window.setTimelapseEditorAspect = setTimelapseEditorAspect;
+window.resetTimelapseEditorCrop = resetTimelapseEditorCrop;
+window.applyTimelapseAutoRestore = applyTimelapseAutoRestore;
+window.resetTimelapseEditorSettings = resetTimelapseEditorSettings;
+window.saveTimelapseEditorPhoto = saveTimelapseEditorPhoto;
+window.restoreTimelapseEditorOriginal = restoreTimelapseEditorOriginal;

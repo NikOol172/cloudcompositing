@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=37">
+  <link rel="stylesheet" href="style.css?v=39">
 </head>
 <body>
   <div class="app-layout">
@@ -143,6 +143,7 @@
             <div class="tl-panel-header">
               <h3>📸 Photos du projet (<span id="tl-photo-count">0</span>)</h3>
               <div class="tl-header-actions">
+                <button type="button" class="btn-secondary btn-sm" onclick="sortTimelapsePhotosByYear()">📅 Trier par année</button>
                 <button type="button" class="btn-secondary btn-sm" onclick="sortTimelapsePhotosByName()">🔤 Trier A→Z</button>
                 <button type="button" class="btn-secondary btn-sm" onclick="saveTimelapseOrder()">💾 Sauver l'ordre</button>
               </div>
@@ -290,7 +291,7 @@
         <!-- Bottom: Generated Clips Reviewer (Regenerate individual clips in 1 click) -->
         <div class="card glass-card tl-clips-section" id="tl-clips-section" style="display:none;">
           <div class="tl-panel-header">
-            <h3>🎬 Clips générés (<span id="tl-clips-count">0</span>) — cliquez sur 🔄 pour régénérer un seul clip</h3>
+            <h3>🎬 Clips générés (<span id="tl-clips-count">0</span>) — 🔄 Régénérer · 📷 Photo fixe (sans IA) · 🙈 Ignorer au montage</h3>
             <button type="button" class="btn-secondary btn-sm" onclick="loadTimelapseProject(tlState.currentProject)">🔄 Actualiser</button>
           </div>
           <div id="tl-clips-grid" class="tl-clips-grid"></div>
@@ -1715,9 +1716,107 @@
     </div>
   </div>
 
+  <!-- MODAL: Timelapse Photo Editor (Crop, Rotation, Color Correction) -->
+  <div class="modal" id="tl-photo-editor-modal" onclick="closeTimelapseEditor(event)">
+    <div class="modal-content tle-modal-content" onclick="event.stopPropagation()">
+      <div class="modal-header tle-header">
+        <div class="tle-header-left">
+          <h3 id="tle-title">✏️ Éditer la photo</h3>
+          <span id="tle-counter" class="tle-counter">#1 / 1</span>
+        </div>
+        <div class="tle-header-nav">
+          <button type="button" class="btn-secondary btn-sm" id="tle-btn-prev" onclick="navigateTimelapseEditor(-1)">⬅️ Précédente</button>
+          <button type="button" class="btn-secondary btn-sm" id="tle-btn-next" onclick="navigateTimelapseEditor(1)">Suivante ➡️</button>
+          <button type="button" class="modal-close" onclick="closeTimelapseEditor()">&times;</button>
+        </div>
+      </div>
+
+      <div class="modal-body tle-body">
+        <div class="tle-layout">
+          <!-- Left: Interactive Crop & Live Preview Canvas -->
+          <div class="tle-canvas-area">
+            <div class="tle-canvas-wrap">
+              <canvas id="tl-editor-canvas"></canvas>
+            </div>
+            <div class="tle-aspect-bar">
+              <span class="tle-aspect-label">Recadrage :</span>
+              <button type="button" class="btn-secondary btn-sm tle-aspect-btn active" data-aspect="free" onclick="setTimelapseEditorAspect('free')">Libre</button>
+              <button type="button" class="btn-secondary btn-sm tle-aspect-btn" data-aspect="16:9" onclick="setTimelapseEditorAspect('16:9')">16:9 TV</button>
+              <button type="button" class="btn-secondary btn-sm tle-aspect-btn" data-aspect="4:3" onclick="setTimelapseEditorAspect('4:3')">4:3</button>
+              <button type="button" class="btn-secondary btn-sm tle-aspect-btn" data-aspect="1:1" onclick="setTimelapseEditorAspect('1:1')">1:1</button>
+              <button type="button" class="btn-secondary btn-sm tle-aspect-btn" onclick="resetTimelapseEditorCrop()">Tout</button>
+            </div>
+            <div class="tle-hint">Glissez les coins pour recadrer, l'intérieur pour déplacer, ou tracez un nouveau cadre.</div>
+          </div>
+
+          <!-- Right: Rotation & Color Correction Controls -->
+          <div class="tle-controls">
+            <div class="tle-section">
+              <h4>🔄 Rotation &amp; Symétrie</h4>
+              <div class="tle-btn-row">
+                <button type="button" class="btn-secondary btn-sm" onclick="rotateTimelapseEditor(-90)">↺ -90°</button>
+                <button type="button" class="btn-secondary btn-sm" onclick="rotateTimelapseEditor(90)">↻ +90°</button>
+                <button type="button" class="btn-secondary btn-sm" id="tle-btn-flip" onclick="flipTimelapseEditorH()">⇄ Miroir</button>
+              </div>
+              <div class="tle-slider-group">
+                <div class="tle-slider-label">
+                  <span>Redressement fin</span>
+                  <span id="tle-val-fine">0.0°</span>
+                </div>
+                <input type="range" id="tle-slider-fine" min="-15" max="15" step="0.5" value="0" oninput="onTimelapseEditorSlider('fineAngle', this.value)">
+              </div>
+            </div>
+
+            <div class="tle-section">
+              <h4>🎨 Correction Couleur &amp; Restauration</h4>
+              <button type="button" class="btn-secondary tle-btn-auto" id="tle-btn-auto" onclick="applyTimelapseAutoRestore()">
+                ✨ Auto-Correction (vieilles photos)
+              </button>
+
+              <div class="tle-slider-group">
+                <div class="tle-slider-label"><span>Luminosité</span><span id="tle-val-brightness">0</span></div>
+                <input type="range" id="tle-slider-brightness" min="-100" max="100" step="1" value="0" oninput="onTimelapseEditorSlider('brightness', this.value)">
+              </div>
+              <div class="tle-slider-group">
+                <div class="tle-slider-label"><span>Contraste</span><span id="tle-val-contrast">0</span></div>
+                <input type="range" id="tle-slider-contrast" min="-100" max="100" step="1" value="0" oninput="onTimelapseEditorSlider('contrast', this.value)">
+              </div>
+              <div class="tle-slider-group">
+                <div class="tle-slider-label"><span>Saturation</span><span id="tle-val-saturation">0</span></div>
+                <input type="range" id="tle-slider-saturation" min="-100" max="100" step="1" value="0" oninput="onTimelapseEditorSlider('saturation', this.value)">
+              </div>
+              <div class="tle-slider-group">
+                <div class="tle-slider-label"><span>Température (Froid ↔ Chaud)</span><span id="tle-val-warmth">0</span></div>
+                <input type="range" id="tle-slider-warmth" min="-50" max="50" step="1" value="0" oninput="onTimelapseEditorSlider('warmth', this.value)">
+              </div>
+              <div class="tle-slider-group">
+                <div class="tle-slider-label"><span>Netteté</span><span id="tle-val-sharpness">0</span></div>
+                <input type="range" id="tle-slider-sharpness" min="0" max="100" step="1" value="0" oninput="onTimelapseEditorSlider('sharpness', this.value)">
+              </div>
+            </div>
+
+            <div class="tle-section tle-reset-row">
+              <button type="button" class="btn-secondary btn-sm" onclick="resetTimelapseEditorSettings()">🔄 Réinitialiser réglages</button>
+              <button type="button" class="btn-secondary btn-sm tle-btn-restore" id="tle-btn-restore" style="display:none" onclick="restoreTimelapseEditorOriginal()">↩️ Restaurer l'original</button>
+            </div>
+            <div id="tle-status" class="tle-status"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer tle-footer">
+        <button type="button" class="btn-secondary" onclick="closeTimelapseEditor()">Annuler</button>
+        <div class="tle-footer-right">
+          <button type="button" class="btn-secondary" id="tle-btn-save" onclick="saveTimelapseEditorPhoto(false)">💾 Sauvegarder</button>
+          <button type="button" class="btn-primary btn-glow" id="tle-btn-save-next" onclick="saveTimelapseEditorPhoto(true)">💾 Sauver &amp; Suivante →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=37"></script>
+  <script src="app.js?v=41"></script>
 </body>
 </html>

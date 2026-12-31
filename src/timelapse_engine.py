@@ -694,6 +694,8 @@ def discover_photos(photos_dir: Path, work_dir: Path, sort_mode: str = "natural"
                         "label": item.get("label", "") if isinstance(item, dict) else "",
                         "prompt": item.get("prompt", "") if isinstance(item, dict) else "",
                         "group_with_prev": bool(item.get("group_with_prev", False)) if isinstance(item, dict) else False,
+                        "skip_ai": bool(item.get("skip_ai", False)) if isinstance(item, dict) else False,
+                        "exclude_clip": bool(item.get("exclude_clip", False)) if isinstance(item, dict) else False,
                     })
             # Append any newly added photos not yet in order.json
             remaining = [p for name, p in available.items() if name not in seen]
@@ -705,6 +707,8 @@ def discover_photos(photos_dir: Path, work_dir: Path, sort_mode: str = "natural"
                     "label": "",
                     "prompt": "",
                     "group_with_prev": False,
+                    "skip_ai": False,
+                    "exclude_clip": False,
                 })
             return ordered_entries
         except Exception as e:
@@ -727,6 +731,8 @@ def discover_photos(photos_dir: Path, work_dir: Path, sort_mode: str = "natural"
             "label": "",
             "prompt": "",
             "group_with_prev": auto_group,
+            "skip_ai": False,
+            "exclude_clip": False,
         })
         prev_base = base
     return entries
@@ -859,12 +865,25 @@ def main():
         for i in range(len(photos) - 1):
             clip_num = i + 1
             clip_prompt = photos[i].get("prompt", "").strip() or global_prompt
+            clip_label = photos[i].get("label", "").strip()
+            if not clip_label and args.show_year:
+                clip_label = extract_year_from_name(photos[i]["filename"]) or ""
+            clip_label_to = photos[i + 1].get("label", "").strip()
+            if not clip_label_to and args.show_year:
+                clip_label_to = extract_year_from_name(photos[i + 1]["filename"]) or ""
+            clip_skip_ai = bool(photos[i].get("skip_ai", False)) or bool(photos[i + 1].get("skip_ai", False))
+            clip_excluded = bool(photos[i].get("exclude_clip", False)) or bool(photos[i + 1].get("exclude_clip", False))
             clip_plan.append({
                 "index": clip_num,
-                "kind": "transition",
+                "kind": "kenburns_pair" if clip_skip_ai else "transition",
+                "skip_ai": clip_skip_ai,
+                "excluded": clip_excluded,
                 "file": clips_dir / f"clip_{clip_num:04d}.mp4",
                 "from_photo": photos[i]["filename"],
                 "to_photo": photos[i + 1]["filename"],
+                "from_path": photos[i]["path"],
+                "to_path": photos[i + 1]["path"],
+                "label": f"{clip_label}|{clip_label_to}",
                 "start_img": prepared_paths[i],
                 "end_img": prepared_paths[i + 1],
                 "prompt": clip_prompt,
@@ -887,12 +906,23 @@ def main():
                 clip_prompt = photos[i].get("prompt", "").strip() or (
                     args.prompt.strip() or DEFAULT_ANIMATE_PROMPT
                 )
+                clip_label = photos[i].get("label", "").strip()
+                if not clip_label and args.show_year:
+                    clip_label = extract_year_from_name(photos[i]["filename"]) or ""
+                clip_skip_ai = bool(photos[i].get("skip_ai", False))
+                clip_excluded = bool(photos[i].get("exclude_clip", False))
+                base_kind = "kenburns" if (args.mode == "kenburns" or clip_skip_ai) else "animate"
                 clip_plan.append({
                     "index": clip_num,
-                    "kind": "kenburns" if args.mode == "kenburns" else "animate",
+                    "kind": base_kind,
+                    "skip_ai": clip_skip_ai,
+                    "excluded": clip_excluded,
                     "file": clips_dir / f"clip_{clip_num:04d}.mp4",
                     "from_photo": photos[i]["filename"],
                     "to_photo": None,
+                    "from_path": photos[i]["path"],
+                    "to_path": None,
+                    "label": clip_label,
                     "start_img": prepared_paths[i],
                     "end_img": None,
                     "prompt": clip_prompt,
@@ -909,12 +939,26 @@ def main():
                         or args.prompt.strip()
                         or DEFAULT_TRANSITION_PROMPT
                     )
+                    clip_label_a = photos[ia].get("label", "").strip()
+                    if not clip_label_a and args.show_year:
+                        clip_label_a = extract_year_from_name(photos[ia]["filename"]) or ""
+                    clip_label_b = photos[ib].get("label", "").strip()
+                    if not clip_label_b and args.show_year:
+                        clip_label_b = extract_year_from_name(photos[ib]["filename"]) or ""
+                    clip_skip_ai = bool(photos[ia].get("skip_ai", False)) or bool(photos[ib].get("skip_ai", False))
+                    clip_excluded = bool(photos[ia].get("exclude_clip", False)) or bool(photos[ib].get("exclude_clip", False))
+                    pair_kind = "kenburns_pair" if (args.mode == "kenburns" or clip_skip_ai) else "transition"
                     clip_plan.append({
                         "index": clip_num,
-                        "kind": "kenburns_pair" if args.mode == "kenburns" else "transition",
+                        "kind": pair_kind,
+                        "skip_ai": clip_skip_ai,
+                        "excluded": clip_excluded,
                         "file": clips_dir / f"clip_{clip_num:04d}.mp4",
                         "from_photo": photos[ia]["filename"],
                         "to_photo": photos[ib]["filename"],
+                        "from_path": photos[ia]["path"],
+                        "to_path": photos[ib]["path"],
+                        "label": f"{clip_label_a}|{clip_label_b}",
                         "start_img": prepared_paths[ia],
                         "end_img": prepared_paths[ib],
                         "prompt": clip_prompt,
@@ -924,12 +968,22 @@ def main():
         for i in range(len(photos)):
             clip_num = i + 1
             clip_prompt = photos[i].get("prompt", "").strip() or global_prompt
+            clip_label = photos[i].get("label", "").strip()
+            if not clip_label and args.show_year:
+                clip_label = extract_year_from_name(photos[i]["filename"]) or ""
+            clip_skip_ai = bool(photos[i].get("skip_ai", False))
+            clip_excluded = bool(photos[i].get("exclude_clip", False))
             clip_plan.append({
                 "index": clip_num,
-                "kind": "animate",
+                "kind": "kenburns" if clip_skip_ai else "animate",
+                "skip_ai": clip_skip_ai,
+                "excluded": clip_excluded,
                 "file": clips_dir / f"clip_{clip_num:04d}.mp4",
                 "from_photo": photos[i]["filename"],
                 "to_photo": None,
+                "from_path": photos[i]["path"],
+                "to_path": None,
+                "label": clip_label,
                 "start_img": prepared_paths[i],
                 "end_img": None,
                 "prompt": clip_prompt,
@@ -948,6 +1002,8 @@ def main():
             prev_meta = {
                 "engine": prev_data.get("engine"),
                 "mode": prev_data.get("mode"),
+                "fit_mode": prev_data.get("fit_mode"),
+                "show_year": prev_data.get("show_year"),
                 "width": prev_data.get("width"),
                 "height": prev_data.get("height"),
                 "clip_seconds": prev_data.get("clip_seconds"),
@@ -960,6 +1016,8 @@ def main():
     same_settings = (
         prev_meta.get("engine") == args.engine
         and prev_meta.get("mode") == args.mode
+        and prev_meta.get("fit_mode") == args.fit_mode
+        and bool(prev_meta.get("show_year")) == bool(args.show_year)
         and prev_meta.get("width") == width
         and prev_meta.get("height") == height
         and abs(float(prev_meta.get("clip_seconds") or 0) - float(args.clip_seconds)) < 0.01
@@ -969,6 +1027,14 @@ def main():
         out_clip = c["file"]
         if not (out_clip.exists() and out_clip.stat().st_size > 1024):
             return False
+        # Invalidate clip if either source photo was edited/restored after the clip was rendered
+        clip_mtime = out_clip.stat().st_mtime
+        from_path = c.get("from_path")
+        if from_path and from_path.exists() and from_path.stat().st_mtime > clip_mtime:
+            return False
+        to_path = c.get("to_path")
+        if to_path and to_path.exists() and to_path.stat().st_mtime > clip_mtime:
+            return False
         if not prev_clips_by_idx:
             return True
         if not same_settings:
@@ -976,15 +1042,21 @@ def main():
         prev = prev_clips_by_idx.get(c["index"])
         if not prev:
             return False
+        if prev.get("kind") and prev.get("kind") != c.get("kind"):
+            return False
         return (
             prev.get("from_photo") == c["from_photo"]
             and prev.get("to_photo") == c["to_photo"]
+            and prev.get("prompt") == c["prompt"]
+            and prev.get("label", "") == c.get("label", "")
         )
 
     def save_manifest(final_out: Optional[str] = None):
         data = {
             "engine": args.engine,
             "mode": args.mode,
+            "fit_mode": args.fit_mode,
+            "show_year": bool(args.show_year),
             "width": width,
             "height": height,
             "fps": fps,
@@ -996,10 +1068,14 @@ def main():
             "clips": [
                 {
                     "index": c["index"],
+                    "kind": c.get("kind", args.mode),
+                    "skip_ai": bool(c.get("skip_ai", False)),
+                    "excluded": bool(c.get("excluded", False)),
                     "filename": c["file"].name,
                     "ready": c["file"].exists() and c["file"].stat().st_size > 1024,
                     "from_photo": c["from_photo"],
                     "to_photo": c["to_photo"],
+                    "label": c.get("label", ""),
                     "seed": c["seed"],
                     "prompt": c["prompt"],
                 }
@@ -1009,77 +1085,114 @@ def main():
         manifest_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # 3. Generate clips (with smart cache validation & selective regen)
-    if not args.assemble_only:
-        for c in clip_plan:
-            idx = c["index"]
-            out_clip = c["file"]
-            already_done = clip_is_fresh(c)
-            should_run = args.force or (idx in regen_set) or (not already_done and not regen_set)
+    def ensure_prepared_for_clip(c: Dict) -> None:
+        lbl = c.get("label", "")
+        lbl_a, lbl_b = (lbl.split("|", 1) + [""])[:2] if "|" in lbl else (lbl, "")
+        if c.get("from_path") and (not c["start_img"].exists() or c["from_path"].stat().st_mtime > c["start_img"].stat().st_mtime):
+            prepare_photo(c["from_path"], c["start_img"], width, height, fit_mode=args.fit_mode, label=lbl_a or None)
+        if c.get("end_img") is not None and c.get("to_path") and (not c["end_img"].exists() or c["to_path"].stat().st_mtime > c["end_img"].stat().st_mtime):
+            prepare_photo(c["to_path"], c["end_img"], width, height, fit_mode=args.fit_mode, label=lbl_b or None)
 
-            if not should_run:
-                log_progress(idx, total_clips, f"Cached clip {idx}/{total_clips}: {c['from_photo']}")
-                continue
+    for c in clip_plan:
+        idx = c["index"]
+        out_clip = c["file"]
+        is_excluded = bool(c.get("excluded", False))
+        is_skip_ai = bool(c.get("skip_ai", False))
+        already_done = clip_is_fresh(c)
 
-            desc = f"{c['from_photo']} -> {c['to_photo']}" if c["to_photo"] else c["from_photo"]
-            log_progress(idx, total_clips, f"Generating clip {idx}/{total_clips} ({args.mode}): {desc}")
+        if args.assemble_only:
+            # Even in assemble-only mode, render fast Ken Burns fallback if user marked a clip as Photo fixe
+            if not is_excluded and is_skip_ai and not already_done:
+                ensure_prepared_for_clip(c)
+                desc = f"{c['from_photo']} -> {c['to_photo']}" if c["to_photo"] else c["from_photo"]
+                log_progress(idx, total_clips, f"Rendering static Ken Burns fallback {idx}/{total_clips}: {desc}")
+                if c.get("kind") == "kenburns_pair" and c["end_img"] is not None:
+                    generate_kenburns_pair_clip(
+                        c["start_img"], c["end_img"], out_clip, width, height, fps, args.clip_seconds, idx
+                    )
+                else:
+                    generate_kenburns_clip(
+                        c["start_img"], out_clip, width, height, fps, args.clip_seconds, idx
+                    )
+                save_manifest()
+            continue
 
-            t0 = time.time()
-            clip_kind = c.get("kind", args.mode)
-            if clip_kind == "kenburns_pair" and c["end_img"] is not None:
-                generate_kenburns_pair_clip(
-                    c["start_img"], c["end_img"], out_clip, width, height, fps, args.clip_seconds, idx
-                )
-            elif clip_kind == "kenburns":
-                generate_kenburns_clip(
-                    c["start_img"], out_clip, width, height, fps, args.clip_seconds, idx
-                )
-            elif clip_kind == "transition":
-                generate_comfy_clip(
-                    workflow_transition,
-                    c["start_img"],
-                    c["end_img"],
-                    out_clip,
-                    c["prompt"],
-                    width,
-                    height,
-                    clip_length,
-                    fps,
-                    steps,
-                    c["seed"],
-                    args.server,
-                )
-            else:
-                generate_comfy_clip(
-                    workflow_animate,
-                    c["start_img"],
-                    None,
-                    out_clip,
-                    c["prompt"],
-                    width,
-                    height,
-                    clip_length,
-                    fps,
-                    steps,
-                    c["seed"],
-                    args.server,
-                )
+        if is_excluded and idx not in regen_set:
+            log_progress(idx, total_clips, f"Skipped excluded clip {idx}/{total_clips}: {c['from_photo']}")
+            continue
 
-            dt = time.time() - t0
-            print(f"[OK] Clip {idx}/{total_clips} finished in {dt:.1f}s -> {out_clip.name}", flush=True)
-            save_manifest()
+        should_run = args.force or (idx in regen_set) or (not already_done and not regen_set)
+
+        if not should_run:
+            log_progress(idx, total_clips, f"Cached clip {idx}/{total_clips}: {c['from_photo']}")
+            continue
+
+        desc = f"{c['from_photo']} -> {c['to_photo']}" if c["to_photo"] else c["from_photo"]
+        log_progress(idx, total_clips, f"Generating clip {idx}/{total_clips} ({c.get('kind', args.mode)}): {desc}")
+
+        t0 = time.time()
+        clip_kind = c.get("kind", args.mode)
+        if clip_kind == "kenburns_pair" and c["end_img"] is not None:
+            generate_kenburns_pair_clip(
+                c["start_img"], c["end_img"], out_clip, width, height, fps, args.clip_seconds, idx
+            )
+        elif clip_kind == "kenburns":
+            generate_kenburns_clip(
+                c["start_img"], out_clip, width, height, fps, args.clip_seconds, idx
+            )
+        elif clip_kind == "transition":
+            generate_comfy_clip(
+                workflow_transition,
+                c["start_img"],
+                c["end_img"],
+                out_clip,
+                c["prompt"],
+                width,
+                height,
+                clip_length,
+                fps,
+                steps,
+                c["seed"],
+                args.server,
+            )
+        else:
+            generate_comfy_clip(
+                workflow_animate,
+                c["start_img"],
+                None,
+                out_clip,
+                c["prompt"],
+                width,
+                height,
+                clip_length,
+                fps,
+                steps,
+                c["seed"],
+                args.server,
+            )
+
+        dt = time.time() - t0
+        print(f"[OK] Clip {idx}/{total_clips} finished in {dt:.1f}s -> {out_clip.name}", flush=True)
+        save_manifest()
 
     if args.no_assemble:
         save_manifest()
         print("[DONE] Clip generation complete (--no-assemble).", flush=True)
         return
 
-    # 4. Assemble final video
-    ready_clips = [c["file"] for c in clip_plan if c["file"].exists() and c["file"].stat().st_size > 1024]
+    # 4. Assemble final video (skipping any excluded clips)
+    excluded_count = sum(1 for c in clip_plan if c.get("excluded"))
+    ready_clips = [
+        c["file"]
+        for c in clip_plan
+        if not c.get("excluded") and c["file"].exists() and c["file"].stat().st_size > 1024
+    ]
     if not ready_clips:
-        print("[ERROR] No generated clips found to assemble.", flush=True)
+        print("[ERROR] No included generated clips found to assemble.", flush=True)
         sys.exit(1)
 
-    log_progress(total_clips, total_clips, f"Assembling {len(ready_clips)} clips with FFmpeg...")
+    excl_note = f" ({excluded_count} excluded)" if excluded_count else ""
+    log_progress(total_clips, total_clips, f"Assembling {len(ready_clips)} clips{excl_note} with FFmpeg...")
     music_path = Path(args.music) if args.music.strip() else None
 
     assemble_video(
