@@ -3590,6 +3590,7 @@ async function initTimelapseTab() {
   }
   await refreshTimelapseProjectsList();
   await loadTimelapseProject(tlState.currentProject);
+  refreshGdriveStatus();
 }
 
 async function refreshTimelapseProjectsList() {
@@ -3812,11 +3813,17 @@ async function toggleTimelapsePhotoSkipAi(idx) {
   await saveTimelapseOrder(true);
 }
 
+function isTimelapseChainedTransitionMode() {
+  const mode = tlState.manifest?.mode || document.getElementById('tl-mode')?.value || '';
+  return mode === 'transition';
+}
+
 async function toggleTimelapseClipSkipAi(clipIndex, encFrom, encTo) {
   syncTimelapseInputsFromDOM();
   const fromName = decodeURIComponent(encFrom);
   const toName = encTo ? decodeURIComponent(encTo) : '';
-  const targets = tlState.photos.filter(p => p.filename === fromName || (toName && p.filename === toName));
+  const includeTo = Boolean(toName) && !isTimelapseChainedTransitionMode();
+  const targets = tlState.photos.filter(p => p.filename === fromName || (includeTo && p.filename === toName));
   if (!targets.length) return;
   const nextVal = !targets.some(p => Boolean(p.skip_ai));
   targets.forEach(p => { p.skip_ai = nextVal; });
@@ -3837,7 +3844,8 @@ async function toggleTimelapseClipExclude(encFrom, encTo) {
   syncTimelapseInputsFromDOM();
   const fromName = decodeURIComponent(encFrom);
   const toName = encTo ? decodeURIComponent(encTo) : '';
-  const targets = tlState.photos.filter(p => p.filename === fromName || (toName && p.filename === toName));
+  const includeTo = Boolean(toName) && !isTimelapseChainedTransitionMode();
+  const targets = tlState.photos.filter(p => p.filename === fromName || (includeTo && p.filename === toName));
   if (!targets.length) return;
   const nextVal = !targets.some(p => Boolean(p.exclude_clip));
   targets.forEach(p => { p.exclude_clip = nextVal; });
@@ -4101,8 +4109,9 @@ function renderTimelapseClips() {
     return;
   }
 
+  const includeTo = !isTimelapseChainedTransitionMode();
   const getMatchPhotos = (c) =>
-    tlState.photos.filter(p => p.filename === c.from_photo || (c.to_photo && p.filename === c.to_photo));
+    tlState.photos.filter(p => p.filename === c.from_photo || (includeTo && c.to_photo && p.filename === c.to_photo));
 
   let excludedCount = 0;
   let readyIncludedCount = 0;
@@ -4273,6 +4282,83 @@ function pollTimelapseProgress() {
   }, 2500);
 }
 
+async function refreshGdriveStatus() {
+  const pullBtn = document.getElementById('btn-tl-gdrive-pull');
+  const pushBtn = document.getElementById('btn-tl-gdrive-push');
+  if (!pullBtn && !pushBtn) return;
+  try {
+    const res = await fetch('/api/gdrive/status');
+    const data = await res.json();
+    if (data.configured) {
+      const remote = data.remote || 'gdrive:CloudCompositing';
+      if (pullBtn) pullBtn.title = `Importer depuis Google Drive (${remote})`;
+      if (pushBtn) pushBtn.title = `Sauvegarder sur Google Drive (${remote})`;
+    } else if (!data.rclone_installed) {
+      const hint = 'rclone non installé (Windows : winget install Rclone.Rclone)';
+      if (pullBtn) pullBtn.title = hint;
+      if (pushBtn) pushBtn.title = hint;
+    } else {
+      const hint = `Google Drive non configuré (exécutez rclone config ou définissez RCLONE_CONF_B64 sur Runpod)`;
+      if (pullBtn) pullBtn.title = hint;
+      if (pushBtn) pushBtn.title = hint;
+    }
+  } catch (err) {
+    console.warn('Impossible de vérifier le statut Google Drive:', err);
+  }
+}
+
+async function syncTimelapseGoogleDrive(action) {
+  const pullBtn = document.getElementById('btn-tl-gdrive-pull');
+  const pushBtn = document.getElementById('btn-tl-gdrive-push');
+  const project = tlState.currentProject;
+  if (!project) {
+    showToast('Aucun projet sélectionné.', 'error');
+    return;
+  }
+
+  if (action === 'push') {
+    await flushTimelapseOrderSave();
+  }
+
+  const origPull = pullBtn ? pullBtn.textContent : '';
+  const origPush = pushBtn ? pushBtn.textContent : '';
+  if (pullBtn) pullBtn.disabled = true;
+  if (pushBtn) pushBtn.disabled = true;
+  if (action === 'pull' && pullBtn) pullBtn.textContent = '⏳ Import...';
+  if (action === 'push' && pushBtn) pushBtn.textContent = '⏳ Sauvegarde...';
+
+  try {
+    const res = await fetch('/api/gdrive/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || `Échec synchronisation Google Drive (${action}).`, 'error');
+      return;
+    }
+    if (action === 'pull') {
+      showToast(`Projet '${project}' importé depuis Google Drive.`, 'success');
+      await refreshTimelapseProjectsList();
+      await loadTimelapseProject(project);
+    } else {
+      showToast(`Projet '${project}' sauvegardé sur Google Drive.`, 'success');
+    }
+  } catch (err) {
+    showToast(`Erreur réseau Google Drive : ${err.message || err}`, 'error');
+  } finally {
+    if (pullBtn) {
+      pullBtn.disabled = false;
+      pullBtn.textContent = origPull || '☁️⬇️ Drive';
+    }
+    if (pushBtn) {
+      pushBtn.disabled = false;
+      pushBtn.textContent = origPush || '☁️⬆️ Drive';
+    }
+  }
+}
+
 window.initTimelapseTab = initTimelapseTab;
 window.createTimelapseProject = createTimelapseProject;
 window.loadTimelapseProject = loadTimelapseProject;
@@ -4296,6 +4382,7 @@ window.deleteTimelapseMusic = deleteTimelapseMusic;
 window.startTimelapseJob = startTimelapseJob;
 window.onTimelapseEngineChange = onTimelapseEngineChange;
 window.regenerateSingleTimelapseClip = regenerateSingleTimelapseClip;
+window.syncTimelapseGoogleDrive = syncTimelapseGoogleDrive;
 
 // ----------------------------------------------------
 // Timelapse Photo Editor (Crop, Rotate, Color Correct)

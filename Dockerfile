@@ -42,6 +42,7 @@ LABEL description="CloudCompositing.com - Interface Web moderne & Orchestrateur 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV PORT=3000
+ENV HF_HUB_ENABLE_HF_TRANSFER=1
 
 WORKDIR /app
 
@@ -53,11 +54,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libsndfile1 \
     git \
     curl \
+    unzip \
     ca-certificates \
     libgl1-mesa-glx \
     libglib2.0-0 \
     openssh-server \
     && rm -rf /var/lib/apt/lists/*
+
+# Installation de rclone pour la synchronisation Google Drive (mode hybride)
+RUN curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip \
+    && unzip -q /tmp/rclone.zip -d /tmp/rclone_extract \
+    && install -m 0755 /tmp/rclone_extract/rclone-*-linux-amd64/rclone /usr/local/bin/rclone \
+    && rm -rf /tmp/rclone.zip /tmp/rclone_extract
 
 # Installation des dépendances Python requises pour les moteurs IA locaux
 COPY requirements-local-gpu.txt /app/

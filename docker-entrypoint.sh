@@ -26,7 +26,7 @@ if command -v sshd >/dev/null 2>&1; then
     {
         while IFS='=' read -r -d '' name value; do
             case "$name" in
-                RUNPOD_*|PORT|CUDA_*|NVIDIA_*|HF_*|HUGGING_FACE_*|COMFYUI_*)
+                RUNPOD_*|PORT|CUDA_*|NVIDIA_*|HF_*|HUGGING_FACE_*|COMFYUI_*|GDRIVE_*)
                     printf 'export %s=%q\n' "$name" "$value"
                     ;;
             esac
@@ -58,6 +58,9 @@ else
     COMFY_DIR="/app/ComfyUI"
 fi
 
+# Materialize rclone.conf from RCLONE_CONF_B64 secret (if provided) for both app and SSH shells
+python3 /app/src/gdrive_sync.py init || true
+
 # Clone ComfyUI if it does not exist
 if [ ! -d "$COMFY_DIR" ]; then
     echo "📦 Downloading ComfyUI to $COMFY_DIR..."
@@ -79,6 +82,12 @@ echo "⬇️ Checking and downloading required ComfyUI models..."
 export COMFYUI_DIR="$COMFY_DIR"
 python3 /app/src/setup_comfyui_models.py
 
+# Synchronisation initiale depuis Google Drive (projets, datasets, outputs, custom_models)
+if [ "${GDRIVE_AUTO_SYNC:-1}" != "0" ]; then
+    echo "☁️ Checking Google Drive sync (pull)..."
+    python3 /app/src/gdrive_sync.py pull --workspace "$(pwd)" || echo "⚠️ Google Drive pull skipped or failed (continuing...)"
+fi
+
 # Start ComfyUI in the background
 echo "🚀 Starting ComfyUI server in the background (port 8188)..."
 pushd "$COMFY_DIR" > /dev/null
@@ -93,7 +102,7 @@ sleep 3
 /app/runpod-pipeline serve --port "$PORT" &
 APP_PID=$!
 
-trap 'kill "$APP_PID" 2>/dev/null || true; exit 0' TERM INT
+trap 'if [ "${GDRIVE_AUTO_PUSH_ON_EXIT:-1}" != "0" ]; then timeout 8 python3 /app/src/gdrive_sync.py push --workspace "$(pwd)" >/dev/null 2>&1 || true; fi; kill "$APP_PID" 2>/dev/null || true; exit 0' TERM INT
 
 wait "$APP_PID" || true
 echo "⚠️ runpod-pipeline exited. Keeping container alive for SSH debugging..."

@@ -233,6 +233,8 @@ pub async fn start_server(port: u16, open_browser: bool) -> anyhow::Result<()> {
         .route("/api/timelapse/projects/:name/music", post(upload_timelapse_music).delete(delete_timelapse_music))
         .route("/api/timelapse/projects/:name/clip/:filename", get(serve_timelapse_clip))
         .route("/api/timelapse/generate", post(start_timelapse_generation))
+        .route("/api/gdrive/status", get(get_gdrive_status))
+        .route("/api/gdrive/sync", post(run_gdrive_sync))
         .route("/api/network", get(get_network_info))
         .fallback_service(ServeDir::new("web").fallback(get(serve_embedded_fallback)))
         .layer(axum::extract::DefaultBodyLimit::max(500 * 1024 * 1024))
@@ -3702,4 +3704,136 @@ async fn start_timelapse_generation(
         "id": job_id,
         "output_file": output_filename,
     })))
+}
+
+// ----------------------------------------------------
+// Google Drive (rclone) Hybrid Sync Endpoints
+// ----------------------------------------------------
+#[derive(Debug, Deserialize)]
+struct GdriveSyncPayload {
+    action: String,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+async fn get_gdrive_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let workspace_str = state.workspace_dir.to_string_lossy().to_string();
+    let mut cmd = tokio::process::Command::new(crate::utils::get_python_binary());
+    crate::utils::configure_python_command(&mut cmd);
+    cmd.args(["src/gdrive_sync.py", "status", "--workspace", &workspace_str]);
+
+    match cmd.output().await {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+                return Json(parsed);
+            }
+            Json(serde_json::json!({
+                "rclone_installed": false,
+                "configured": false,
+                "error": format!("Réponse invalide de gdrive_sync.py: {}", stdout.trim()),
+            }))
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Json(serde_json::json!({
+                "rclone_installed": false,
+                "configured": false,
+                "error": if !stderr.is_empty() { stderr } else { stdout },
+            }))
+        }
+        Err(e) => Json(serde_json::json!({
+            "rclone_installed": false,
+            "configured": false,
+            "error": format!("Impossible d'exécuter gdrive_sync.py: {}", e),
+        })),
+    }
+}
+
+async fn run_gdrive_sync(
+    State(state): State<AppState>,
+    Json(payload): Json<GdriveSyncPayload>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let action = payload.action.trim().to_lowercase();
+    if action != "pull" && action != "push" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "action": action,
+                "project": payload.project,
+                "output": "",
+                "error": "Action invalide (attendu : 'pull' ou 'push').",
+            })),
+        );
+    }
+
+    let project_clean = match payload.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => {
+            if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "action": action,
+                        "project": Some(name),
+                        "output": "",
+                        "error": "Nom de projet invalide (autorisés : lettres, chiffres, _, -).",
+                    })),
+                );
+            }
+            Some(name.to_string())
+        }
+        None => None,
+    };
+
+    let workspace_str = state.workspace_dir.to_string_lossy().to_string();
+    let mut cmd = tokio::process::Command::new(crate::utils::get_python_binary());
+    crate::utils::configure_python_command(&mut cmd);
+    cmd.args(["src/gdrive_sync.py", &action, "--workspace", &workspace_str]);
+    if let Some(ref proj) = project_clean {
+        cmd.args(["--project", proj]);
+    }
+
+    match cmd.output().await {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if output.status.success() {
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "action": action,
+                        "project": project_clean,
+                        "output": stdout,
+                        "error": null,
+                    })),
+                )
+            } else {
+                let err_msg = if !stderr.is_empty() { stderr } else { stdout.clone() };
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "action": action,
+                        "project": project_clean,
+                        "output": stdout,
+                        "error": err_msg,
+                    })),
+                )
+            }
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "action": action,
+                "project": project_clean,
+                "output": "",
+                "error": format!("Impossible d'exécuter gdrive_sync.py: {}", e),
+            })),
+        ),
+    }
 }

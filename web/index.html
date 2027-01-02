@@ -134,6 +134,8 @@
             <select id="tl-project-select" class="tl-select" onchange="loadTimelapseProject(this.value)"></select>
             <input type="text" id="tl-new-project-name" class="tl-input-sm" placeholder="Nouveau projet (ex: papa_80_ans)">
             <button type="button" class="btn-secondary" onclick="createTimelapseProject()">➕ Créer</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-tl-gdrive-pull" onclick="syncTimelapseGoogleDrive('pull')" title="Importer depuis Google Drive">☁️⬇️ Drive</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-tl-gdrive-push" onclick="syncTimelapseGoogleDrive('push')" title="Sauvegarder sur Google Drive">☁️⬆️ Drive</button>
           </div>
         </div>
 
@@ -1817,6 +1819,6 @@
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=41"></script>
+  <script src="app.js?v=43"></script>
 </body>
 </html>

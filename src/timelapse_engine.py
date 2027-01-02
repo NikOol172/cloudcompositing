@@ -29,7 +29,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
@@ -754,6 +754,112 @@ def parse_regen_indices(spec: Optional[str]) -> set:
     return indices
 
 
+def _clip_cache_key(item: Dict, default_mode: str) -> Tuple:
+    return (
+        item.get("kind") or default_mode,
+        item.get("from_photo"),
+        item.get("to_photo"),
+        item.get("prompt", ""),
+        item.get("label", ""),
+    )
+
+
+def remap_cached_clips(
+    clip_plan: List[Dict],
+    prev_clips: List[Dict],
+    clips_dir: Path,
+    default_mode: str,
+    same_settings: bool,
+    force: bool,
+    regen_set: Set[int],
+) -> Tuple[Dict[int, Dict], int]:
+    """Match existing clips to the new clip plan by photo key and atomically rename them to their new slots."""
+    if force or not same_settings or not prev_clips:
+        return ({int(item["index"]): item for item in prev_clips}, 0)
+
+    prev_by_filename: Dict[str, Dict] = {}
+    pool_by_key: Dict[Tuple, List[Tuple[Path, Dict]]] = {}
+    for prev in prev_clips:
+        fname = prev.get("filename") or f"clip_{int(prev['index']):04d}.mp4"
+        prev_by_filename[fname] = prev
+        src_file = clips_dir / fname
+        if src_file.exists() and src_file.stat().st_size > 1024:
+            key = _clip_cache_key(prev, default_mode)
+            pool_by_key.setdefault(key, []).append((src_file, prev))
+
+    matched: Dict[int, Tuple[Path, Dict]] = {}
+    claimed_paths: Set[Path] = set()
+
+    for c in clip_plan:
+        key = _clip_cache_key(c, default_mode)
+        candidates = pool_by_key.get(key)
+        if not candidates:
+            continue
+
+        from_path = c.get("from_path")
+        to_path = c.get("to_path")
+        from_mtime = from_path.stat().st_mtime if (from_path and from_path.exists()) else None
+        to_mtime = to_path.stat().st_mtime if (to_path and to_path.exists()) else None
+        dst_resolved = c["file"].resolve()
+
+        chosen_pos: Optional[int] = None
+        for pos, (src_file, _prev) in enumerate(candidates):
+            clip_mtime = src_file.stat().st_mtime
+            if from_mtime is not None and from_mtime > clip_mtime:
+                continue
+            if to_mtime is not None and to_mtime > clip_mtime:
+                continue
+            if src_file.resolve() == dst_resolved:
+                chosen_pos = pos
+                break
+            if chosen_pos is None:
+                chosen_pos = pos
+
+        if chosen_pos is not None:
+            src_file, prev = candidates.pop(chosen_pos)
+            matched[c["index"]] = (src_file, prev)
+            claimed_paths.add(src_file.resolve())
+
+    # Two-phase atomic rename prevents clobbering during shifts or swaps
+    pending_moves: List[Tuple[Path, Path]] = []
+    for c in clip_plan:
+        idx = c["index"]
+        if idx not in matched:
+            continue
+        src_file, _prev = matched[idx]
+        if src_file.resolve() != c["file"].resolve():
+            tmp_path = clips_dir / f".remap_tmp_{idx:04d}.mp4"
+            src_file.replace(tmp_path)
+            pending_moves.append((tmp_path, c["file"]))
+
+    for tmp_path, dst_path in pending_moves:
+        tmp_path.replace(dst_path)
+
+    # Guard unmatched slots so deleted/shifted clips cannot masquerade as a different photo
+    for c in clip_plan:
+        if c["index"] in matched:
+            continue
+        dst_file = c["file"]
+        if dst_file.exists() and dst_file.resolve() not in claimed_paths:
+            old = prev_by_filename.get(dst_file.name)
+            if old and (old.get("from_photo"), old.get("to_photo")) != (c.get("from_photo"), c.get("to_photo")):
+                dst_file.unlink(missing_ok=True)
+
+    remapped_prev_by_idx: Dict[int, Dict] = {}
+    for c in clip_plan:
+        idx = c["index"]
+        if idx in matched:
+            _src_file, prev = matched[idx]
+            entry = dict(prev)
+            entry["index"] = idx
+            entry["filename"] = c["file"].name
+            remapped_prev_by_idx[idx] = entry
+            if idx not in regen_set and "seed" in prev:
+                c["seed"] = prev["seed"]
+
+    return (remapped_prev_by_idx, len(pending_moves))
+
+
 def main():
     parser = argparse.ArgumentParser(description="CloudCompositing AI Photo Timelapse Engine")
     parser.add_argument("--photos-dir", type=str, required=True, help="Directory containing source photos")
@@ -871,8 +977,10 @@ def main():
             clip_label_to = photos[i + 1].get("label", "").strip()
             if not clip_label_to and args.show_year:
                 clip_label_to = extract_year_from_name(photos[i + 1]["filename"]) or ""
-            clip_skip_ai = bool(photos[i].get("skip_ai", False)) or bool(photos[i + 1].get("skip_ai", False))
-            clip_excluded = bool(photos[i].get("exclude_clip", False)) or bool(photos[i + 1].get("exclude_clip", False))
+            # In chained transition mode (i -> i+1), each transition is uniquely owned by photos[i]
+            # so toggling skip_ai / exclude_clip on one transition does not affect neighboring clips.
+            clip_skip_ai = bool(photos[i].get("skip_ai", False))
+            clip_excluded = bool(photos[i].get("exclude_clip", False))
             clip_plan.append({
                 "index": clip_num,
                 "kind": "kenburns_pair" if clip_skip_ai else "transition",
@@ -993,8 +1101,8 @@ def main():
     total_clips = len(clip_plan)
     manifest_path = work_dir / "manifest.json"
 
-    # Load previous manifest so changing mode, dimensions, or photo order invalidates stale clips automatically
-    prev_clips_by_idx: Dict[int, Dict] = {}
+    # Load previous manifest so changing mode, dimensions, or photo order invalidates/remaps clips automatically
+    prev_clips_list: List[Dict] = []
     prev_meta: Dict = {}
     if manifest_path.exists():
         try:
@@ -1008,8 +1116,7 @@ def main():
                 "height": prev_data.get("height"),
                 "clip_seconds": prev_data.get("clip_seconds"),
             }
-            for item in prev_data.get("clips", []):
-                prev_clips_by_idx[int(item["index"])] = item
+            prev_clips_list = list(prev_data.get("clips", []))
         except Exception:
             pass
 
@@ -1021,6 +1128,16 @@ def main():
         and prev_meta.get("width") == width
         and prev_meta.get("height") == height
         and abs(float(prev_meta.get("clip_seconds") or 0) - float(args.clip_seconds)) < 0.01
+    )
+
+    prev_clips_by_idx, remapped_count = remap_cached_clips(
+        clip_plan=clip_plan,
+        prev_clips=prev_clips_list,
+        clips_dir=clips_dir,
+        default_mode=args.mode,
+        same_settings=same_settings,
+        force=args.force,
+        regen_set=regen_set,
     )
 
     def clip_is_fresh(c: Dict) -> bool:
@@ -1035,7 +1152,7 @@ def main():
         to_path = c.get("to_path")
         if to_path and to_path.exists() and to_path.stat().st_mtime > clip_mtime:
             return False
-        if not prev_clips_by_idx:
+        if not prev_clips_list:
             return True
         if not same_settings:
             return False
@@ -1083,6 +1200,10 @@ def main():
             ],
         }
         manifest_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if remapped_count > 0:
+        print(f"[CACHE] Reused {remapped_count} existing clip(s) after photo reorder/insertion.", flush=True)
+        save_manifest()
 
     # 3. Generate clips (with smart cache validation & selective regen)
     def ensure_prepared_for_clip(c: Dict) -> None:
